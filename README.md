@@ -24,7 +24,7 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 ## Features
 
 - **Zero cost** — all models free, no API key needed for supported upstreams
-- **19 models from 2 sources** — 11 OpenCode Zen + 8 KiloCode gateway
+- **22 models from 2 sources** — 10 OpenCode Zen + 12 KiloCode gateway
 - **Works in both `pi` and `OMP`** — compatible with both Node.js (`pi`) and Bun (`omp`) runtimes, keeping separate per-host state in `~/.pi/agent/` and `~/.omp/agent/`
 - **Instant startup** — the model catalog is cached locally and registered without waiting on upstream; it refreshes in the background
 - **Auto health-check** — only catalog-listed models registered; dead ones skipped silently
@@ -38,22 +38,21 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 
 ## Models
 
-**23 curated total: 11 OpenCode + 12 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
+**22 curated total: 10 OpenCode + 12 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
 
-### OpenCode Zen (11 models)
+### OpenCode Zen (10 models)
 
 | Model ID                      | Name                        | Vision | API  | Context     | Max Output  | Reasoning |
 | ----------------------------- | --------------------------- | ------ | ---- | ----------- | ----------- | --------- |
 | `beam-free`                   | Beam Free                   | ❌     | chat | 1M tokens   | 131K tokens | ✅        |
 | `hy4-flash-free`              | Hy4 Flash Free              | ✅     | chat | 1M tokens   | 65K tokens  | ✅        |
 | `iceman-free`                 | Iceman Free                 | ❌     | chat | 262K tokens | 131K tokens | ✅        |
-| `longcat-2.5-free`            | LongCat 2.5 Free            | ✅     | chat | 1M tokens   | 262K tokens | ✅        |
 | `mimo-v2.6-flash-free`        | MiMo V2.6 Flash Free        | ✅     | chat | 200K tokens | 32K tokens  | ✅        |
 | `nemotron-3.5-lightning-free` | Nemotron 3.5 Lightning Free | ❌     | chat | 262K tokens | 262K tokens | ✅        |
 | `big-pickle`                  | Big Pickle                  | ❌     | chat | 200K tokens | 32K tokens  | ✅        |
 | `deepseek-v4.1-flash-free`    | DeepSeek V4.1 Flash Free    | ✅     | chat | 320K tokens | 64K tokens  | ✅        |
 | `flint-40b-free`              | Flint 40B Free              | ❌     | chat | 262K tokens | 65K tokens  | ✅        |
-| `tidepool-alpha-free`         | Tidepool Alpha Free         | ❌     | chat | 1M tokens   | 131K tokens | ✅        |
+| `seaglass-alpha-free`         | Seaglass Alpha Free         | ❌     | chat | 1M tokens   | 131K tokens | ✅        |
 | `nemotron-3.5-super-vl-free`  | Nemotron 3.5 Super VL Free  | ✅     | chat | 1M tokens   | 131K tokens | ✅        |
 
 **Hardening 2026-11-18 (0.9.0)**: added bypasses for all 5 hidden OpenCode free-tier fingerprint gates (`terminal`, Claude Code `ReportFindings` pair, Codex `exec_command` pair, `Edit`/`Read` schema gates, and per-client `x-opencode-session` isolation), fixed full wire-alias restoration (`*_pi`, `run_command*`, `file_edit`, `file_read`) across SSE chunks and multi-turn `tool_calls` history, added automatic 8-attempt retries on transient `429 "overloaded"` bursts, and shipped the optional userspace **WARP `/64` hop engine** (`/bansos warp on`) — live-verified turning a `429 FreeUsageLimitError` on a spent `/64` into an immediate `200 OK` after rotating to a fresh IPv6 `/64`.
@@ -61,6 +60,8 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 **Sweep 2026-11-07 (0.8.1)**: added `iceman-free` (262K/131K) and `inkling-2-small-free` (1M/131K, vision); dropped `pulse-alpha-free` (gone from catalog, `400 Model is unavailable`). Direct OpenCode requests pass `ciphers: OPENCODE_CIPHER_LIST` + `agent: false` to match OpenCode's BoringSSL JA4 cipher-list hash (`5b57614c22b0`).
 
 **Sweep 2026-11-21 (0.9.2)**: added `hy4-flash-free` (1M/65K, vision), `longcat-2.5-free` (1M/262K, vision), and `tidepool-alpha-free` (1M/131K) — all zero-cost in the live zen catalog; dropped `crouton-alpha-free`, `glm-5.3-flash-free`, and `inkling-2-small-free` (all gone from the catalog). `jev-1.13-free` is cataloged at cost 0 but skipped: it is a decision-type model with no tool support, so it cannot serve pi turns.
+
+**Sweep 2026-11-30 (0.9.4)**: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (gone from the live catalog). Added `stealth/glyph-cluster` (256K, reasoning, keyless-verified 200) to KiloCode gateway; dropped `inclusionai/ling-3.2-flash:free` (404 model gone).
 
 **Muse note:** the muse-class models are 410-deprecated for now, but their Responses-API routing (`/v1/responses`) stays in place — if a muse-class id returns to the catalog it re-routes automatically, no code change needed.
 
@@ -74,7 +75,7 @@ Keyless — 200 requests/hour per IP. No `Authorization` header is sent; the fre
 | `nvidia/nemotron-3-ultra-550b-a55b:free`             | Nemotron 3 Ultra Free            | ❌      | 1M tokens   | 65K tokens  | ✅         |
 | `reflection/beam-free`                               | Beam Free (Kilo)                 | ❌      | 1M tokens   | 131K tokens | ✅         |
 | `baidu/ernie-5.5-flash-preview:free`                 | ERNIE 5.5 Flash Preview Free     | ❌      | 1M tokens   | 921K tokens | ✅         |
-| `inclusionai/ling-3.2-flash:free`                    | Ling 3.2 Flash Free              | ✅      | 1M tokens   | 262K tokens | ✅         |
+| `stealth/glyph-cluster`                              | Glyph Cluster Free               | ❌      | 256K tokens | 65K tokens  | ✅         |
 | `liquid/lfm-3-1.7b:free`                             | LFM 3 1.7B Free                  | ❌      | 262K tokens | 8K tokens   | ✅         |
 | `particle-ai/particle-1:free`                        | Particle 1 Free                  | ✅      | 1M tokens   | 131K tokens | ✅         |
 | `recursive/flint-v1.0:free`                          | Flint v1.0 Free                  | ❌      | 262K tokens | 235K tokens | ✅         |

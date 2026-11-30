@@ -1574,14 +1574,6 @@ const KNOWN_MODELS: ModelDef[] = [
 		input: ["text", "image"],
 	},
 	{
-		id: "longcat-2.5-free",
-		name: "LongCat 2.5 Free",
-		reasoning: true,
-		contextWindow: 1_000_000,
-		maxTokens: 262_144,
-		input: ["text", "image"],
-	},
-	{
 		id: "mimo-v2.6-flash-free",
 		name: "MiMo V2.6 Flash Free",
 		reasoning: true,
@@ -1619,8 +1611,8 @@ const KNOWN_MODELS: ModelDef[] = [
 		maxTokens: 65_536,
 	},
 	{
-		id: "tidepool-alpha-free",
-		name: "Tidepool Alpha Free",
+		id: "seaglass-alpha-free",
+		name: "Seaglass Alpha Free",
 		reasoning: true,
 		contextWindow: 1_048_576,
 		maxTokens: 131_072,
@@ -1690,12 +1682,11 @@ const KILO_MODELS: ModelDef[] = [
 		thinkingFormat: "openrouter",
 	},
 	{
-		id: "inclusionai/ling-3.2-flash:free",
-		name: "Ling 3.2 Flash Free",
+		id: "stealth/glyph-cluster",
+		name: "Glyph Cluster Free",
 		reasoning: true,
-		contextWindow: 1_048_576,
-		maxTokens: 262_144,
-		input: ["text", "image"],
+		contextWindow: 256_000,
+		maxTokens: 65_536,
 		thinkingFormat: "openrouter",
 	},
 	{

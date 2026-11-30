@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.4] - unreleased
+
+### Changed
+- **Model sweep 2026-11-30** — OpenCode Zen: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (both gone from the live `cost=0` catalog). KiloCode gateway: added `stealth/glyph-cluster` (256K, reasoning, keyless-verified `200`); dropped `inclusionai/ling-3.2-flash:free` (`404`, model gone). Curated total is now **22 models: 10 OpenCode Zen + 12 KiloCode**. Contract tests updated with the new ids and the retired ones moved into the "dead models" assertions.
+- `package.json` now declares `"type": "module"`, matching the extension sources and the test harness.
+
 ## [0.9.3] - unreleased
 
 ### Added

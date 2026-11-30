@@ -1,6 +1,6 @@
 {
 	"name": "pi-bansos",
-	"version": "0.9.3",
+	"version": "0.9.4",
 	"description": "Free OpenAI-compatible model provider for pi via OpenCode Zen and KiloCode gateway",
 	"keywords": [
 		"pi-package",
@@ -9,6 +9,7 @@
 	],
 	"author": "mannrachman",
 	"license": "MIT",
+	"type": "module",
 	"pi": {
 		"extensions": [
 			"./extensions"
