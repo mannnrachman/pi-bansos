@@ -93,6 +93,7 @@ test("WarpHopEngine: start, fresh /64 hop, cooldown guard, and account backup re
 
 		let clock = 1_000_000;
 		let regCounter = 0;
+		let spawned = 0;
 		let failNextRegister = false;
 		const ips = [
 			"2606:4700:110:1::10", // initial start
@@ -277,6 +278,7 @@ test("WarpHopEngine: a spent /64 is marked per UTC day, persisted, and skipped b
 			"2606:4700:110:4::10", // fresh after re-registering
 		];
 		let ipIdx = 0;
+		let spawned = 0;
 		const makeEngine = () =>
 			new WarpHopEngine({
 				dataDir: dir,
