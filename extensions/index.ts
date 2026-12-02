@@ -955,7 +955,7 @@ function proactiveHopAllowed(): boolean {
 
 /** Rotate, and keep the proactive budget in step with the new block. */
 async function hopAndTrack(
-	opts: { force?: boolean; burnCurrent?: boolean } = {},
+	opts: { force?: boolean } = {},
 ): Promise<HopResult> {
 	const res = await warpEngine.hop(opts);
 	// A hop that came back on the same or a spent /64 is not a rotation.
@@ -997,14 +997,27 @@ function warmProactiveWarp(reason: string): Promise<void> {
 		return Promise.resolve();
 	warpWarmPromise = (async () => {
 		try {
+			// `/bansos warp off` may land during the (possibly minutes-long)
+			// binary install: re-check before starting the tunnel, and again
+			// after startup — an off that landed mid-start must stop the
+			// tunnel instead of re-activating proactive mode.
+			const optedOut = () => !proactiveHopAllowed();
 			if (!warpEngine.hasBinaries()) {
 				log("info", "WARP proactive warm-up: installing binaries", { reason });
 				if (!(await ensureWarpBinariesForAutoHop())) return;
 			}
+			if (optedOut()) return;
 			if (!(await warpEngine.ensureStarted())) {
 				log("warn", "WARP proactive warm-up: tunnel unavailable, staying direct", {
 					reason,
 					error: warpEngine.getStatus().lastError,
+				});
+				return;
+			}
+			if (optedOut()) {
+				await warpEngine.stop();
+				log("info", "WARP proactive warm-up: opted out mid-flight; tunnel stopped", {
+					reason,
 				});
 				return;
 			}
@@ -1552,13 +1565,6 @@ interface ModelDef {
 // deepseek-v4.1-flash-free: ctx 320K (measured ceiling, 9router #5179).
 const KNOWN_MODELS: ModelDef[] = [
 	{
-		id: "beam-free",
-		name: "Beam Free",
-		reasoning: true,
-		contextWindow: 1_048_576,
-		maxTokens: 131_072,
-	},
-	{
 		id: "iceman-free",
 		name: "Iceman Free",
 		reasoning: true,
@@ -1640,6 +1646,12 @@ const KNOWN_MODELS: ModelDef[] = [
 // :free suffix). kilo-auto/{balanced,efficient,frontier,small} are NOT free
 // (dynamic or metered pricing) and stay unregistered; openrouter/free stays
 // pinned (catalog-absent but callable, per the 2026-11-06 sweep note).
+// Sweep 2026-12-02 (live catalog): gone: reflection/beam-free and
+// particle-ai/particle-1:free (both 404 keyless, removed from the gateway) and
+// inclusionai/ling-3.2-flash:free. Added stealth/glyph-cluster ($0, keyless
+// 200 — its old 401 gate is gone). scaledown/toolcall:free is cataloged at $0
+// but stays out: it is a tool-only model (rejects plain chat), same category
+// as jev-1.13-free.
 const KILO_MODELS: ModelDef[] = [
 	{
 		id: "kilo-auto/free",
@@ -1654,14 +1666,6 @@ const KILO_MODELS: ModelDef[] = [
 		reasoning: true,
 		contextWindow: 1_000_000,
 		maxTokens: 65_536,
-		thinkingFormat: "openrouter",
-	},
-	{
-		id: "reflection/beam-free",
-		name: "Beam Free (Kilo)",
-		reasoning: true,
-		contextWindow: 1_048_576,
-		maxTokens: 131_072,
 		thinkingFormat: "openrouter",
 	},
 	{
@@ -1695,15 +1699,6 @@ const KILO_MODELS: ModelDef[] = [
 		reasoning: true,
 		contextWindow: 262_144,
 		maxTokens: 8_192,
-		thinkingFormat: "openrouter",
-	},
-	{
-		id: "particle-ai/particle-1:free",
-		name: "Particle 1 Free",
-		reasoning: true,
-		contextWindow: 1_048_576,
-		maxTokens: 131_072,
-		input: ["text", "image"],
 		thinkingFormat: "openrouter",
 	},
 	{
@@ -2583,6 +2578,10 @@ function startProxy(
 						const sentSession = currentOpenCodeSession(clientKey);
 						let response: Response | null = null;
 						let via = "direct";
+						// The egress this attempt leaves from: a concurrent proactive
+						// rotation may switch the tunnel mid-flight, so quota
+						// attribution must use the block captured at dispatch time.
+						let warpDispatchIp: string | null = null;
 
 						// 1) WARP / explicit HTTP CONNECT proxy lane (JA4 ciphers preserved).
 						// Reactive WARP stays active for the rest of this process after
@@ -2598,6 +2597,7 @@ function startProxy(
 								: await warpEngine.ensureStarted();
 							if (ready) {
 								const activeProxy = customProxy || warpEngine.proxyUrl;
+								warpDispatchIp = warpEngine.getStatus().lastIp;
 								const bodyBuf = serializeOpencodeBody(false);
 								const fwd = sanitizeHeaders(
 									req.headers,
@@ -2680,6 +2680,13 @@ function startProxy(
 						if (response.status === 429 || response.status === 403) {
 							const text = await response.text().catch(() => "");
 							const kind = classifyUpstreamError(response.status, text);
+							// A quota wall served through the WARP tunnel spends the
+							// /64 this attempt left from: record it BEFORE any
+							// recovery decision, independent of whether the hop
+							// succeeds. A direct-route refusal says nothing about
+							// the block and is not recorded.
+							if (kind === "quota" && via === "warp" && warpDispatchIp)
+								warpEngine.markBurnt(warpDispatchIp);
 
 							// 9router #5583: retry transient free-lane overload 429s in place.
 							if (
@@ -2749,13 +2756,10 @@ function startProxy(
 									});
 									const runtimeReady = await ensureWarpBinariesForAutoHop();
 									if (runtimeReady && !reqAbort.signal.aborted) {
-										// Only a quota wall that came through the WARP tunnel
-										// spends that /64: a request that fell back to the
-										// direct route says nothing about the block.
-										const hopRes = await hopAndTrack({
-											force: true,
-											burnCurrent: kind === "quota" && via === "warp",
-										});
+										// The spent /64 was already recorded above from
+										// the dispatch-time egress, so no later hop may
+										// land on it.
+										const hopRes = await hopAndTrack({ force: true });
 										if (
 											hopRes.ok &&
 											!hopRes.samePrefix &&
@@ -3288,7 +3292,10 @@ export default async function (pi: ExtensionAPI) {
 				const warpOn = Boolean(relayState.warp?.enabled || warpAutoActivated);
 				const warpMode =
 					warpAutoActivated && !relayState.warp?.enabled ? "ON (auto)" : "ON";
-				const warpLine = `WARP ${warpOn ? warpMode : "OFF"} | running=${ws.running}${ws.lastIp ? ` (${ws.lastIp})` : ""} | hops=${ws.hops} | proactive=${proactivePolicy.summary()} | hits=${warpHits} | binaries=${ws.installed ? "installed" : "missing (/bansos warp setup)"}`;
+				const proactiveOn =
+					proactivePolicy.getSettings().enabled &&
+					relayState.warp?.proactive !== false;
+				const warpLine = `WARP ${warpOn ? warpMode : "OFF"} | running=${ws.running}${ws.lastIp ? ` (${ws.lastIp})` : ""} | hops=${ws.hops} | proactive=${proactiveOn ? proactivePolicy.summary() : "OFF"} | hits=${warpHits} | binaries=${ws.installed ? "installed" : "missing (/bansos warp setup)"}`;
 				ctx.ui.notify(
 					[
 						`Relay ${relayState.enabled ? `ON → ${relayState.url}` : "OFF (direct)"} | hits=${relayHits} | saved=${relayState.relays.length}`,
@@ -3303,7 +3310,7 @@ export default async function (pi: ExtensionAPI) {
 				);
 			} else if (sub === "warp") {
 				const action = (parts[1] || "").toLowerCase();
-				const runWarpAction = async (act: string) => {
+				const runWarpAction = async (act: string, choice?: string) => {
 					if (act === "setup") {
 						renderStatus(ctx.ui, "installing WARP…");
 						try {
@@ -3381,12 +3388,12 @@ export default async function (pi: ExtensionAPI) {
 							ctx.ui.notify("WARP OFF (auto-hop disabled)", "info");
 						}
 					} else if (act === "proactive") {
-						const choice = (parts[2] || "").toLowerCase();
+						const picked = (choice ?? parts[2] ?? "").toLowerCase();
 						const current =
 							proactivePolicy.getSettings().enabled &&
 							relayState.warp?.proactive !== false;
 						const next =
-							choice === "on" ? true : choice === "off" ? false : !current;
+							picked === "on" ? true : picked === "off" ? false : !current;
 						if (
 							commit((s) => {
 								s.warp = {
@@ -3449,10 +3456,11 @@ export default async function (pi: ExtensionAPI) {
 						await runWarpAction("setup");
 					else if (pick === "Toggle proactive /64 rotation")
 						await runWarpAction(
+							"proactive",
 							proactivePolicy.getSettings().enabled &&
 								relayState.warp?.proactive !== false
-								? "proactive off"
-								: "proactive on",
+								? "off"
+								: "on",
 						);
 					else if (pick === "Show WARP status") await runWarpAction("status");
 				}

@@ -38,13 +38,12 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 
 ## Models
 
-**22 curated total: 10 OpenCode + 12 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
+**19 curated total: 9 OpenCode + 10 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
 
-### OpenCode Zen (10 models)
+### OpenCode Zen (9 models)
 
 | Model ID                      | Name                        | Vision | API  | Context     | Max Output  | Reasoning |
 | ----------------------------- | --------------------------- | ------ | ---- | ----------- | ----------- | --------- |
-| `beam-free`                   | Beam Free                   | ❌     | chat | 1M tokens   | 131K tokens | ✅        |
 | `hy4-flash-free`              | Hy4 Flash Free              | ✅     | chat | 1M tokens   | 65K tokens  | ✅        |
 | `iceman-free`                 | Iceman Free                 | ❌     | chat | 262K tokens | 131K tokens | ✅        |
 | `mimo-v2.6-flash-free`        | MiMo V2.6 Flash Free        | ✅     | chat | 200K tokens | 32K tokens  | ✅        |
@@ -63,9 +62,11 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 
 **Sweep 2026-11-30 (0.9.4)**: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (gone from the live catalog). Added `stealth/glyph-cluster` (256K, reasoning, keyless-verified 200) to KiloCode gateway; dropped `inclusionai/ling-3.2-flash:free` (404 model gone).
 
+**Sweep 2026-12-02 (0.9.4 release check)**: dropped `beam-free` (gone from the live zen catalog).
+
 **Muse note:** the muse-class models are 410-deprecated for now, but their Responses-API routing (`/v1/responses`) stays in place — if a muse-class id returns to the catalog it re-routes automatically, no code change needed.
 
-### KiloCode Gateway (12 models)
+### KiloCode Gateway (10 models)
 
 Keyless — 200 requests/hour per IP. No `Authorization` header is sent; the free gateway rejects placeholder tokens.
 
@@ -73,11 +74,9 @@ Keyless — 200 requests/hour per IP. No `Authorization` header is sent; the fre
 | ---------------------------------------------------- | -------------------------------- | ------ | ----------- | ----------- | --------- |
 | `kilo-auto/free`                                     | Kilo Auto Free                   | ❌      | 256K tokens | 10K tokens  | ❌         |
 | `nvidia/nemotron-3-ultra-550b-a55b:free`             | Nemotron 3 Ultra Free            | ❌      | 1M tokens   | 65K tokens  | ✅         |
-| `reflection/beam-free`                               | Beam Free (Kilo)                 | ❌      | 1M tokens   | 131K tokens | ✅         |
 | `baidu/ernie-5.5-flash-preview:free`                 | ERNIE 5.5 Flash Preview Free     | ❌      | 1M tokens   | 921K tokens | ✅         |
 | `stealth/glyph-cluster`                              | Glyph Cluster Free               | ❌      | 256K tokens | 65K tokens  | ✅         |
 | `liquid/lfm-3-1.7b:free`                             | LFM 3 1.7B Free                  | ❌      | 262K tokens | 8K tokens   | ✅         |
-| `particle-ai/particle-1:free`                        | Particle 1 Free                  | ✅      | 1M tokens   | 131K tokens | ✅         |
 | `recursive/flint-v1.0:free`                          | Flint v1.0 Free                  | ❌      | 262K tokens | 235K tokens | ✅         |
 | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | Nemotron 3 Nano Omni Free        | ✅      | 256K tokens | 65K tokens  | ✅         |
 | `openrouter/free`                                    | OpenRouter Free (auto)           | ✅      | 200K tokens | 65K tokens  | ❌         |
@@ -87,6 +86,8 @@ Keyless — 200 requests/hour per IP. No `Authorization` header is sent; the fre
 **Sweep 2026-11-06**: all 8 survivors chat-verified 200. KiloCode's NVIDIA free endpoints may retain prompts or use them for training; do not send confidential data.
 
 **Sweep 2026-11-21 (0.9.2)**: dropped `dots-studio/dots-3-note-preview:free` and `cohere/north-mini-code:free` (gone from the gateway); added six keyless chat-verified-200 entries — `reflection/beam-free`, `baidu/ernie-5.5-flash-preview:free`, `inclusionai/ling-3.2-flash:free`, `liquid/lfm-3-1.7b:free`, `particle-ai/particle-1:free`, and `recursive/flint-v1.0:free` (back from the 2026-11-06 removal, now with the `:free` suffix). The other `kilo-auto/*` routers (`balanced`, `efficient`, `frontier`, `small`) are NOT free (dynamic or metered pricing) and stay unregistered. `openrouter/free` stays pinned: catalog-absent but still callable.
+
+**Sweep 2026-12-02 (0.9.4 release check)**: dropped `reflection/beam-free` and `particle-ai/particle-1:free` (both `404` keyless — removed from the gateway since the last sweep). `stealth/glyph-cluster` kept: its old sign-in gate is gone and it now answers keyless `200` at `$0`. `scaledown/toolcall:free` is cataloged at `$0` but stays out: it is a tool-only model that rejects plain chat, same category as `jev-1.13-free`.
 
 Rate limiting is separated internally by upstream: OpenCode uses its UTC-day local guard and its own upstream free quota; Kilo uses a rolling-hour local guard matching its documented 200/hour/IP limit.
 
@@ -236,7 +237,7 @@ Since 0.9.3 the hop is also **proactive and on by default**: session start bring
 
 The reactive half still exists for everything the budget cannot predict: the first recoverable `429`/`403` triggers a `/64` hop automatically, even if you never ran `/bansos warp on` (the WARP binaries are downloaded and SHA-256-verified on demand).
 
-A block that has already hit the free wall is spent for the rest of its UTC day, and pi-bansos remembers that: a hop never lands on a `/64` it already burned today, and rotating off a spent block skips the turn budget and happens on the next turn. A request that fell back to the direct route does not spend the block it was configured to use — only a wall that came back through the tunnel counts.
+A block that has already hit the free wall is spent for the rest of its UTC day, and pi-bansos remembers that: a hop avoids every `/64` it already burned today (recorded per block from the egress each attempt actually left from), and rotating off a spent block skips the turn budget and happens on the next turn. Avoidance is bounded: each hop makes up to 3 registration attempts, and if all of them come back on spent prefixes the tunnel may finish on a spent block (reported as `samePrefix`) and the turn falls through to the Kilo fallback — retries are not counted as fresh rotations. A request that fell back to the direct route does not spend the block it was configured to use — only a wall that came back through the tunnel counts. The ledger (`burnt-blocks.json` in the WARP data dir) is written atomically and merged across processes, so pi and omp running together keep each other's marks.
 
 ```text
 /bansos warp on

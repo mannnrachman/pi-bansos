@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.9.4] - unreleased
+## [0.9.4] - 2026-12-02
 
 ### Added
 - **Proactive WARP `/64` rotation (`extensions/proactive-hop.ts`, on by default)** — OpenCode meters its free tier per egress IP, so the previous behaviour (wait for the `429`, then hop) always spent a refused turn discovering the wall. The egress now rotates *ahead* of it:
@@ -13,14 +13,22 @@
   - New `tests/proactive-hop.test.ts` covers the request budget, the wall-clock net, the minimum interval, the failure backoff, the disabled state, and env parsing.
 - **Spent `/64` tracking (adapted from Opencode-Unlimited-Limit-Bypass)** — a block that hits the free wall is spent for the rest of its UTC day, and the old code only avoided the block it was leaving, so a hop could land on a sibling block that had already burned.
   - `WarpHopEngine.markBurnt()` / `isBurnt()` / `currentBurnt()` keep a `/64 → UTC day` ledger, pruned on rollover (the allowance resets at 00:00 UTC) and persisted to `burnt-blocks.json` in the WARP data dir, so a restart does not hand a spent block back. `hopInternal` treats a burnt block as not fresh and re-registers instead of accepting it.
-  - Attribution: the reactive hop passes `burnCurrent` only when the quota `429` came through the tunnel (`via === "warp"`). A request that fell back to the direct route says nothing about the block and no longer spends it.
+  - Attribution: a quota `429` served through the WARP tunnel marks the /64 the attempt actually left from (`markBurnt` on the dispatch-time egress), recorded **before** any recovery decision and independent of whether the hop succeeds. A request that fell back to the direct route says nothing about the block and does not spend it — and a concurrent proactive rotation can never make one attempt's rejection mark a different prefix.
   - A tunnel that comes back on a spent or unchanged block is now reported as `samePrefix` and no longer counted as a rotation by the proactive paths, so they back off instead of resetting the budget. `/bansos warp hop` keeps its explicit "(same block returned by Cloudflare)" message.
   - A block already spent today skips the turn budget: the next turn rotates immediately (still bounded by the rotation backoff, so a failing hop cannot reconnect the tunnel on every request).
   - New `tests/warp-hop.test.ts` case covers the mark, its persistence across an engine restart, the skip of a burnt block mid-hop, and the UTC-day expiry.
 
 ### Changed
-- **Model sweep 2026-11-30** — OpenCode Zen: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (both gone from the live `cost=0` catalog). KiloCode gateway: added `stealth/glyph-cluster` (256K, reasoning, keyless-verified `200`); dropped `inclusionai/ling-3.2-flash:free` (`404`, model gone). Curated total is now **22 models: 10 OpenCode Zen + 12 KiloCode**. Contract tests updated with the new ids and the retired ones moved into the "dead models" assertions.
+- **Model sweep 2026-11-30, corrected in the 2026-12-02 release check against the live catalogs** — OpenCode Zen: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (both gone from the live `cost=0` catalog), and `beam-free` (gone from the catalog as of 2026-12-02). KiloCode gateway: added `stealth/glyph-cluster` (256K, reasoning — re-verified keyless `200`; its old sign-in gate is gone); dropped `inclusionai/ling-3.2-flash:free`, `reflection/beam-free` and `particle-ai/particle-1:free` (all `404` keyless, removed from the gateway). `scaledown/toolcall:free` is cataloged at `$0` but stays out: it is a tool-only model that rejects plain chat, same category as `jev-1.13-free`. Curated total is now **19 models: 9 OpenCode Zen + 10 KiloCode**. Contract tests updated with the new ids and the retired ones moved into the "dead models" assertions.
 - `package.json` now declares `"type": "module"`, matching the extension sources and the test harness.
+
+### Fixed (review findings on this PR, applied post-merge)
+- **Proactive warm-up cannot resurrect `/bansos warp off`** — the opt-out is re-checked before the binary install, and again after `ensureStarted()`; an off that lands mid-start stops the tunnel instead of re-activating proactive mode.
+- **Spent-`/64` ledger writes are atomic and merge-aware** — persistence now merges marks another pi/omp process may have written (newest UTC day per prefix wins) and replaces the file via a unique temp file + rename, so concurrent processes cannot clobber each other's marks or leave a half-written ledger.
+- **Quota attribution uses the dispatch-time egress** — each WARP-lane attempt captures the /64 it leaves from and a quota wall records exactly that block, independent of any concurrent rotation; the coalesced-hop path can no longer mark the wrong prefix (the `burnCurrent` hop option is replaced by this precise, earlier recording).
+- **`ensureStarted()` waits for an in-flight hop** to settle before deciding whether a start is needed, and **adopts an already-running healthy daemon** from another process instead of killing and re-spawning it, so multi-process setups (pi + omp together) stop fighting over port 42901.
+- **`/bansos warp status`** now reports `proactive=OFF` from the persisted flag (it previously showed the in-memory policy summary even after an off), and the WARP menu's proactive toggle passes an explicit on/off choice the action handler actually understands.
+- README spent-block description qualified: avoidance uses bounded retries (3 registration attempts); if all of them land on spent prefixes the tunnel may finish on a spent block and the turn falls through to the Kilo fallback — retries are not counted as fresh rotations.
 
 ## [0.9.3] - 2026-11-23
 
