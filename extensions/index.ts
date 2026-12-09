@@ -1207,6 +1207,10 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 		h.forEach((v: string, k: string) => (flat[k.toLowerCase()] = v));
 	else if (h)
 		for (const [k, v] of Object.entries(h)) flat[k.toLowerCase()] = String(v);
+	// Host must name the connection target: callers stamp the active relay's
+	// host into the shared headers, so a failover attempt would otherwise
+	// send relay #1's Host to relay #2.
+	flat.host = u.host;
 	const lib = u.protocol === "http:" ? http : https;
 	const req = lib.request(
 		{
@@ -1249,17 +1253,7 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 				resolve(new Response(null, { status, headers: resHeaders }));
 				return;
 			}
-			const stream = new ReadableStream<Uint8Array>({
-				start(controller) {
-					res.on("data", (chunk: Buffer) => {
-						try { controller.enqueue(chunk); } catch {}
-					});
-					res.on("end", () => { try { controller.close(); } catch {} });
-					res.on("error", (e) => { try { controller.error(e); } catch {} });
-				},
-				cancel() { res.destroy(); },
-			});
-			resolve(new Response(stream, { status, headers: resHeaders }));
+			resolve(new Response(Readable.toWeb(res), { status, headers: resHeaders }));
 		},
 	);
 	req.on("error", reject);
