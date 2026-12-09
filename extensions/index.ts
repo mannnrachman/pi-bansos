@@ -1456,16 +1456,17 @@ async function deployCloudflareRelay(
 	onProgress?.("Uploading relay worker to Cloudflare…");
 	const relayAuth = randomBytes(32).toString("hex");
 	const formData = new FormData();
+	// Use File (not Blob+filename arg): Bun's FormData drops Blob filenames,
+	// so Cloudflare saw no part named index.js -> 10021 No such module.
 	formData.append(
 		"index.js",
-		new Blob([buildCloudflareRelayWorker(relayAuth)], {
+		new File([buildCloudflareRelayWorker(relayAuth)], "index.js", {
 			type: "application/javascript+module",
 		}),
-		"index.js",
 	);
 	formData.append(
 		"metadata",
-		new Blob(
+		new File(
 			[
 				JSON.stringify({
 					main_module: "index.js",
@@ -1473,9 +1474,9 @@ async function deployCloudflareRelay(
 					observability: { enabled: true },
 				}),
 			],
+			"metadata.json",
 			{ type: "application/json" },
 		),
-		"metadata.json",
 	);
 	const uploadRes = await fetch(
 		`${CLOUDFLARE_API}/accounts/${accountId}/workers/scripts/${scriptName}`,
@@ -3171,14 +3172,18 @@ export default async function (pi: ExtensionAPI) {
 			};
 			const doDeploy = async (platform?: string) => {
 				// Token prompted (not stored). pi's input has no secret mode — shows while typing.
-				const target =
-					platform ||
-					(await ctx.ui.select("Deploy relay to", [
-						"Cloudflare Workers (recommended — free, IP diversity)",
-						"Vercel (needs an account; Hobby caps bandwidth)",
-					])) ||
-					"";
-				const isCloudflare = target.startsWith("Cloudflare");
+				const arg = (platform || "").trim().toLowerCase();
+				let isCloudflare: boolean;
+				if (arg.startsWith("cloudflare") || arg === "cf" || arg === "workers") {
+					isCloudflare = true;
+				} else if (arg.startsWith("vercel")) {
+					isCloudflare = false;
+				} else {
+					// No platform arg: default straight to Cloudflare (recommended).
+					// Vercel is reachable only explicitly via `/bansos deploy vercel` —
+					// a cancelled/empty select must never fall through to Vercel.
+					isCloudflare = true;
+				}
 				const defaultName = `relay-${Date.now().toString(36)}`;
 				const token = (
 					await ctx.ui.input(
