@@ -3676,7 +3676,7 @@ export default async function (pi: ExtensionAPI) {
 					"Switch relay…",
 					"Remove relay…",
 					"Set URL",
-					"Deploy relay… (Cloudflare / Vercel)",
+					"Deploy relay… (Cloudflare)",
 					"List saved relays",
 					statusBarItem,
 				]);
@@ -3716,7 +3716,7 @@ export default async function (pi: ExtensionAPI) {
 						)
 					)
 						flash();
-				} else if (choice === "Deploy relay… (Cloudflare / Vercel)") {
+				} else if (choice === "Deploy relay… (Cloudflare)") {
 					await doDeploy();
 				} else if (choice === "List saved relays") {
 					showList();

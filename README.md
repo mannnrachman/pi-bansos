@@ -99,7 +99,7 @@ Nothing extra is required for normal usage — install in `pi` or `OMP` and pick
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
 | **Default (Direct)**              | **[pi](https://pi.dev)** (Node.js) or **OMP (Oh My Pi)** (Bun). **No** API key, **no** account, **no** extra binaries.                                             | Required |
 | **WARP `/64` Hop** (`/bansos warp on`) | **Nothing manual** — **no** Cloudflare account/token, **no** `warp-cli` app, **no** `sudo`/root, and **no** native IPv6 ISP needed. Linux/macOS/Windows (`x64`/`arm64`) with outbound UDP `2408` open; `wgcf` + `wireproxy` are auto-downloaded & SHA-256-verified on first use (or bring your own via `WARP_WGCF_PATH` / `WARP_WIREPROXY_PATH`). | Optional |
-| **Cloud Relay** (`/bansos deploy`) | A free **Cloudflare** account + *Edit Cloudflare Workers* API token (no credit card), or a **Vercel** API token — useful on networks blocking WireGuard UDP or for KiloCode egress diversity. | Optional |
+| **Cloud Relay** (`/bansos deploy`) | A free **Cloudflare** account + *Edit Cloudflare Workers* API token (no credit card), or a **Vercel** API token via `/bansos deploy vercel` — useful on networks blocking WireGuard UDP or for KiloCode egress diversity. | Optional |
 | **Custom Proxy** (`BANSOS_OPENCODE_PROXY`) | Any HTTP `CONNECT` proxy URL (`http://host:port` or `http://user:pass@host:port`).                                                                                | Optional |
 | **Running tests** (maintainers)   | Node.js `>= 22.6` (`npm test`) or Bun (`bun test`), zero extra npm packages.                                                                                       | Dev only |
 
@@ -206,7 +206,7 @@ Run `/bansos` any time (works identically in **pi** and **OMP**):
 | `/bansos use <URL>`             | Switch to a relay and enable it (added to saved list)                                     |
 | `/bansos list`                  | Show all saved relays (★ = active)                                                        |
 | `/bansos remove <URL>`          | Forget a saved relay (the active one can't be removed)                                    |
-| `/bansos deploy`                | **Deploy a fresh relay** (Cloudflare Workers or Vercel) and switch to it                  |
+| `/bansos deploy`                | **Deploy a fresh relay** (Cloudflare Workers by default; `/bansos deploy vercel` for Vercel) and switch to it |
 | `/bansos hide` / `/bansos show` | Hide or show the `bansos` status-bar entry (default: shown)                               |
 | `/bansos refresh-models`        | Force a model-catalog re-fetch (warns when it fails; list may be stale)                   |
 
@@ -274,15 +274,14 @@ The relay on/off switch, WARP preference, the saved relay list, and the status-b
 /bansos use https://vercel-relay-yyyy.vercel.app   # or switch directly
 ```
 
-### `/bansos deploy` — one-command relay (Cloudflare or Vercel)
+### `/bansos deploy` — one-command Cloudflare relay (Vercel via `/bansos deploy vercel`)
 
-Deploys your own relay and activates it immediately. Pick a platform, paste an API token (used once, **never stored**), optionally name the project — the relay URL is saved and switched on when it goes live.
+Deploys your own relay and activates it immediately. `/bansos deploy` goes straight to the Cloudflare token prompt (the recommended default); run `/bansos deploy vercel` explicitly for Vercel. Paste an API token (used once, **never stored**), optionally name the project — the relay URL is saved and switched on when it goes live.
 
 **Cloudflare Workers (recommended)** — free plan, no credit card, 100 K requests/day (one LLM turn = one relay request, so the daily ceiling is ~20–50× a heavy agentic day). Get a token at [dash.cloudflare.com](https://dash.cloudflare.com) → My Profile → API Tokens → *Create Token* → **Edit Cloudflare Workers** template (or a custom token with Workers Scripts **Edit** + Account Settings **Read**). A free Cloudflare account is enough.
 
 ```text
 /bansos deploy
-  Deploy relay to: Cloudflare Workers (recommended — free, IP diversity)
   Cloudflare API token: <paste>
   Project name (empty = auto):  relay-2026
   Resolving Cloudflare account…
@@ -296,8 +295,7 @@ The generated worker is **hardened**: it embeds a random 32-byte secret minted p
 **Vercel** — needs a Vercel account and token ([vercel.com/account/tokens](https://vercel.com/account/tokens)); Hobby plans cap fast-origin bandwidth (~10 GB), after which deployments return HTTP 402, so treat it as fallback.
 
 ```text
-/bansos deploy
-  Deploy relay to: Vercel (needs an account; Hobby caps bandwidth)
+/bansos deploy vercel
   Vercel API token (vercel-…): <paste>
   Project name (empty = auto):  relay-2026
   Uploading relay to Vercel…
