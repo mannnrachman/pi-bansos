@@ -3,7 +3,7 @@
  *
  * OpenCode models + KiloCode gateway free models
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -1190,6 +1190,102 @@ function opencodeDirectFetch(
 		ciphers: OPENCODE_CIPHER_LIST,
 	});
 }
+// Raw-HTTPS relay call. In-app (omp GUI) the global fetch is wrapped by the
+// host runtime and x-relay-auth does not survive it (worker answers bare
+// 401 {"error":"unauthorized"}), while the same request via plain fetch from
+// a bare bun process returns 200/429. Bypass global fetch entirely: node
+// https.request straight to the worker, streaming the response body through.
+function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
+	const { promise, resolve, reject } = Promise.withResolvers<Response>();
+	const u = new URL(urlStr);
+	const flat: Record<string, string> = {};
+	const h = opts.headers as
+		| { forEach?: (cb: (v: string, k: string) => void) => void }
+		| Record<string, string>
+		| undefined;
+	if (h && typeof h.forEach === "function")
+		h.forEach((v: string, k: string) => (flat[k.toLowerCase()] = v));
+	else if (h)
+		for (const [k, v] of Object.entries(h)) flat[k.toLowerCase()] = String(v);
+	const lib = u.protocol === "http:" ? http : https;
+	const req = lib.request(
+		{
+			protocol: u.protocol,
+			hostname: u.hostname,
+			port: u.port || undefined,
+			path: `${u.pathname}${u.search}`,
+			method: opts.method || "GET",
+			headers: flat,
+		},
+		(res) => {
+			const status = res.statusCode ?? 502;
+			if (BANSOS_DEBUG) {
+				try {
+					fs.appendFileSync(
+						"/tmp/bansos-relay-debug.log",
+						JSON.stringify({
+							ts: new Date().toISOString(),
+							host: u.host,
+							status,
+							authSha: flat["x-relay-auth"]
+								? createHash("sha256").update(flat["x-relay-auth"]).digest("hex").slice(0, 12)
+								: "-",
+							tgt: flat["x-relay-target"],
+							pth: flat["x-relay-path"],
+							hostH: flat["host"],
+							clen: flat["content-length"],
+							bodyLen: (opts.body as Buffer | undefined)?.length,
+						}) + "\n",
+					);
+				} catch {}
+			}
+			const resHeaders: Record<string, string> = {};
+			for (const [k, v] of Object.entries(res.headers)) {
+				if (k === "connection" || k === "keep-alive" || k === "transfer-encoding" || k === "content-length") continue;
+				resHeaders[k] = Array.isArray(v) ? v.join(", ") : String(v);
+			}
+			if (status === 204 || status === 304) {
+				res.resume();
+				resolve(new Response(null, { status, headers: resHeaders }));
+				return;
+			}
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					res.on("data", (chunk: Buffer) => {
+						try { controller.enqueue(chunk); } catch {}
+					});
+					res.on("end", () => { try { controller.close(); } catch {} });
+					res.on("error", (e) => { try { controller.error(e); } catch {} });
+				},
+				cancel() { res.destroy(); },
+			});
+			resolve(new Response(stream, { status, headers: resHeaders }));
+		},
+	);
+	req.on("error", reject);
+	const sig = opts.signal as AbortSignal | undefined;
+	if (sig) {
+		if (sig.aborted) req.destroy(new Error("aborted"));
+		else sig.addEventListener("abort", () => req.destroy(new Error("aborted")), { once: true });
+	}
+	const body = opts.body as Buffer | Uint8Array | string | undefined;
+	if (body !== undefined && body !== null && body !== "") req.write(body as never);
+	req.end();
+	return promise;
+}
+
+/** True for the worker's bare auth reject `{"error":"unauthorized"}` — the
+ *  hardened worker's own 401, distinct from structured upstream 401 bodies.
+ *  Reads a clone so the original response stays streamable to the caller. */
+async function isWorkerUnauthorized(res: Response): Promise<boolean> {
+	try {
+		const j = (await res.clone().json()) as { error?: unknown };
+		return j?.error === "unauthorized";
+	} catch {
+		return false;
+	}
+}
+
 async function relayFetch(
 	url: string,
 	opts: RequestInit = {},
@@ -1205,22 +1301,45 @@ async function relayFetch(
 	for (const relay of candidates) {
 		try {
 			relayHits++;
-			const headers = new Headers(opts.headers);
-			headers.set("x-relay-target", `${u.protocol}//${u.host}`);
-			headers.set("x-relay-path", `${u.pathname}${u.search}`);
+			const sendViaRelay = async (auth?: string): Promise<Response> => {
+				const headers = new Headers(opts.headers);
+				headers.set("x-relay-target", `${u.protocol}//${u.host}`);
+				headers.set("x-relay-path", `${u.pathname}${u.search}`);
+				if (auth) headers.set("x-relay-auth", auth);
+				const r = await relayHttpsFetch(relay, { ...opts, headers });
+				responseVia.set(r, relay);
+				return r;
+			};
 			const relayAuth = relayState.relays.find((r) => r.url === relay)?.auth;
-			if (relayAuth) headers.set("x-relay-auth", relayAuth);
-			const res = await fetch(relay, { ...opts, headers });
-			responseVia.set(res, relay);
-			// 401 from a hardened worker = auth mismatch; distinct from the
-			// upstream's own 401 (which reaches us as a 401 relay RESPONSE
-			// body passthrough — but a bare 401 from the worker itself means
-			// our stored secret is wrong/absent). Treat like a client error:
-			// rolling won't fix the payload, surface it.
+			let res = await sendViaRelay(relayAuth);
+			let worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+			if (worker401) {
+				// Bare worker 401 = our stored secret is stale. Secrets rotate
+				// when another process redeploys the worker; this process keeps
+				// the snapshot it loaded at boot. Reload state from disk and
+				// retry once with the fresh secret instead of surfacing a
+				// credential error for a local bookkeeping lag.
+				await res.arrayBuffer().catch(() => undefined);
+				relayState = resolveRelayState();
+				const freshAuth = relayState.relays.find((r) => r.url === relay)?.auth;
+				if (freshAuth && freshAuth !== relayAuth) {
+					res = await sendViaRelay(freshAuth);
+					worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+				}
+				if (worker401) {
+					// Still rejected with the on-disk secret: bad/stale relay.
+					// Cool it down and roll/fall back like other relay faults.
+					markRelayFailure(relay, res.status);
+					await res.arrayBuffer().catch(() => undefined);
+					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth)`);
+					continue;
+				}
+			}
 			if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 408 && res.status !== 403)) {
 				// Success, or a client error that is OUR payload's fault (400/
-				// 401/404…) — rolling to another relay would replay the same
-				// failure. 4xx-except-429/408/403 returns as-is.
+				// 404…) — rolling to another relay would replay the same
+				// failure. 4xx-except-429/408/403 returns as-is. (Worker 401s
+				// are handled above and never reach here.)
 				markRelaySuccess(relay);
 				return res;
 			}
