@@ -1244,7 +1244,7 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 				if (k === "connection" || k === "keep-alive" || k === "transfer-encoding" || k === "content-length") continue;
 				resHeaders[k] = Array.isArray(v) ? v.join(", ") : String(v);
 			}
-			if (status === 204 || status === 304) {
+			if (status === 204 || status === 205 || status === 304) {
 				res.resume();
 				resolve(new Response(null, { status, headers: resHeaders }));
 				return;
