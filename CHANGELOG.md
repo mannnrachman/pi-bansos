@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.9.5] - unreleased
+
+### Changed
+- **Model sweep 2026-12-10** — OpenCode Zen (`cost=0` catalog + inference probes): added `flint-v1.1-free` (262K/262K), `muse-ember-1.1-free` (1M/270K, vision), and `subq-savant-1.4-free` (4M/4M, vision); dropped `beam-free` and `flint-40b-free` (gone from the catalog); synced `deepseek-v4.1-flash-free` to the upstream-advertised 200K/32K; all 11 OpenCode models answered `200` through the proxy. KiloCode gateway (`isFree=true` + keyless chat probes): added `reflection/beam-contributor` (1M/131K), `recursive/flint-v1.1:free` (262K/235K), and `meta/muse-ember-1.1:free` (1M/524K, vision); dropped `reflection/beam-free`, `baidu/ernie-5.5-flash-preview:free`, and `recursive/flint-v1.0:free` (gone from the gateway). Synced limits: `stealth/glyph-cluster` 256K output, `particle-ai/particle-1:free` 943K output, `kilo-auto/free` 32K. Skipped `google/gemma-4-31b-it:free` (cataloged free, but its provider answered `429` on every probe), `scaledown/toolcall:free` (tool-call-only), and `jev-1.13-free` (decision output, no tool support). `liquid/lfm-3-1.7b:free` and `particle-ai/particle-1:free` answered a transient provider `429` under the probe burst and stay registered. Curated total is now **23 models: 11 OpenCode Zen + 12 KiloCode**. Contract tests updated with the new ids and the retired ones moved into the "dead models" assertions.
+
+### Fixed
+- **WARP start/hop mutex** — `WarpHopEngine` serializes `start`/`hop` through its in-flight promises: `hop()` waits for a cold start, `ensureStarted()` waits for an in-flight hop, and concurrent hops coalesce. A turn in the request lane joins an in-flight hop (`pendingHop()`) instead of giving up after the 20 s pre-dispatch wait and going out on the retired block.
+- **Compaction auto-continue is opt-in** — the `session_compact` follow-up now fires only with `BANSOS_AUTO_CONTINUE=1`, so threshold compaction behaves like core pi by default.
+- **Kilo fallback hardening** — the fallback and the Kilo lane honor the client disconnect (AbortSignal), `429`/`403` are triaged and recorded, and inherited `max_tokens` / `max_completion_tokens` are clamped to the fallback model's output cap.
+- **Relay hardening** — the relay state file is written `0o600`; each relay attempt gets a 20 s connect/headers timeout so a dead worker cannot stall the roll; cooling relays are skipped when a healthy candidate exists.
+- **Live UA resolution actually reads the disk cache** — `getOpenCodeUA()` loads the persisted dev-wire stamp on an offline start, and a bare `BANSOS_OPENCODE_UA=x.y.z` now expands to the dev-wire stamp (a full UA still passes through). Dead request-listener/cipher constant wiring removed.
+
+### Changed (source layout)
+- **Split `index.ts` into modules** — `core.ts` (paths, logging, upstream endpoints, cipher fetch, flood guard), `wire.ts` (v3 fingerprint), `models.ts` (catalog/cache), `stream.ts` (SSE piping), `health.ts` (429/403 triage), `relay.ts` (pool + deploy), `warp-runtime.ts` (engine, reactive/proactive hops), `proxy.ts` (local proxy, injectable transport for tests), `commands.ts` (`/bansos`); `index.ts` is now the factory glue. New `tests/proxy-integration.test.ts` drives the proxy against a fake upstream HTTP server (models list, OpenCode wire rewriting + alias restore, Kilo routing). Suite: **53/53**.
+
 ## [0.9.4] - 2026-12-02
 
 ### Added

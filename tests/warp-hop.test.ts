@@ -511,3 +511,107 @@ test("HTTP CONNECT tunnel rejects cleanly on non-200 proxy status", async () => 
 		server.close();
 	}
 });
+
+function raceEngine(dir: string, counters: { registers: number; spawns: number }, gate: Promise<void>) {
+	const binDir = path.join(dir, "bin");
+	fs.mkdirSync(binDir, { recursive: true });
+	const ext = process.platform === "win32" ? ".exe" : "";
+	fs.writeFileSync(path.join(binDir, `wgcf${ext}`), "stub", { mode: 0o755 });
+	fs.writeFileSync(path.join(binDir, `wireproxy${ext}`), "stub", { mode: 0o755 });
+	return new WarpHopEngine({
+		dataDir: dir,
+		proxyPort: 44999,
+		readyPollMs: 5,
+		readyTimeoutMs: 2_000,
+		killStaleFn: async () => {},
+		runCmd: async (_bin, args, cwd) => {
+			if (args[0] === "register") {
+				counters.registers++;
+				await gate;
+				fs.writeFileSync(
+					path.join(cwd, "wgcf-account.toml"),
+					`device_id = "dev-${counters.registers}"\n`,
+				);
+				return { code: 0, stdout: "ok", stderr: "" };
+			}
+			if (args[0] === "generate") {
+				fs.writeFileSync(
+					path.join(cwd, "wgcf-profile.conf"),
+					"[Interface]\nPrivateKey = dummy\n",
+				);
+				return { code: 0, stdout: "ok", stderr: "" };
+			}
+			return { code: 1, stdout: "", stderr: "unexpected" };
+		},
+		spawnDaemon: () => {
+			counters.spawns++;
+			const fake = new EventEmitter() as any;
+			fake.pid = 12345;
+			fake.kill = () => fake.emit("exit", 0);
+			return fake;
+		},
+		traceFn: async () => {
+			// Nothing to adopt before our first spawn: the port is dark.
+			if (counters.spawns === 0) return null;
+			return {
+				ip: `2606:4700:110:${counters.registers}::10`,
+				warp: "on",
+			};
+		},
+	});
+}
+
+test("WarpHopEngine: ensureStarted joins an in-flight hop instead of re-registering", async () => {
+	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-race-"));
+	try {
+		const counters = { registers: 0, spawns: 0 };
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const engine = raceEngine(dir, counters, gate);
+
+		const hop = engine.hop({ force: true });
+		await new Promise((r) => setImmediate(r)); // register is now in flight
+		const started = engine.ensureStarted();
+		await new Promise((r) => setImmediate(r));
+		release();
+
+		const [hopResult, startResult] = await Promise.all([hop, started]);
+		assert.equal(hopResult.ok, true);
+		assert.equal(startResult, true);
+		assert.equal(counters.registers, 1, "a concurrent start must not register a second account");
+		assert.equal(counters.spawns, 1, "a concurrent start must not spawn a second wireproxy");
+		assert.equal(engine.getStatus().running, true);
+		await engine.stop();
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("WarpHopEngine: a hop waits for an in-flight start before replacing the account", async () => {
+	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-race2-"));
+	try {
+		const counters = { registers: 0, spawns: 0 };
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const engine = raceEngine(dir, counters, gate);
+
+		const start = engine.ensureStarted();
+		await new Promise((r) => setImmediate(r));
+		const hop = engine.hop({ force: true });
+		await new Promise((r) => setImmediate(r));
+		release();
+
+		const [startResult, hopResult] = await Promise.all([start, hop]);
+		assert.equal(startResult, true);
+		assert.equal(hopResult.ok, true);
+		assert.equal(counters.registers, 2, "the hop registers once, after the start completes");
+		assert.equal(engine.getStatus().running, true);
+		await engine.stop();
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});

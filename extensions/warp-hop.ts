@@ -917,9 +917,12 @@ export class WarpHopEngine {
 
 	async ensureStarted(): Promise<boolean> {
 		// A rotation in flight has the tunnel torn down mid-hop: wait for it to
-		// settle before deciding whether a start is needed. A rejected hop
-		// must not block startup.
-		if (this.hopping) await this.hopping.catch(() => undefined);
+		// settle before deciding whether a start is needed (a rejected hop must
+		// not block startup), then adopt its child if it came up.
+		if (this.hopping) {
+			this.onLog?.("info", "WARP start waiting for the in-flight /64 hop");
+			await this.hopping.catch(() => undefined);
+		}
 		if (this.child) return true;
 		if (this.starting) return this.starting;
 		// Another pi/omp process sharing this agent dir may already run a
@@ -1048,6 +1051,13 @@ export class WarpHopEngine {
 	async hop(
 		opts: { force?: boolean; cooldownMs?: number } = {},
 	): Promise<HopResult> {
+		if (this.hopping) return this.hopping;
+		// A cold start writes the same account/profile the hop is about to
+		// replace; let it settle so the two never interleave.
+		if (this.starting) await this.starting.then(
+			() => undefined,
+			() => undefined,
+		);
 		if (this.hopping) return this.hopping;
 		this.hopping = this.hopInternal(opts).finally(() => {
 			this.hopping = null;
