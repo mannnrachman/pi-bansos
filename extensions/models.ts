@@ -203,15 +203,6 @@ export const KILO_MODELS: ModelDef[] = [
 		input: ["text", "image"],
 	},
 	{
-		id: "particle-ai/particle-1:free",
-		name: "Particle 1 Free",
-		reasoning: true,
-		contextWindow: 1_048_576,
-		maxTokens: 943_718,
-		input: ["text", "image"],
-		thinkingFormat: "openrouter",
-	},
-	{
 		id: "recursive/flint-v1.1:free",
 		name: "Flint 1.1 Free (Kilo)",
 		reasoning: true,

@@ -39,7 +39,7 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 
 ## Models
 
-**23 curated total: 11 OpenCode + 12 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
+**22 curated total: 11 OpenCode + 11 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
 
 ### OpenCode Zen (11 models)
 
@@ -56,75 +56,42 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 | `nemotron-3.5-super-vl-free` | Nemotron 3.5 Super VL Free | ✅ | chat | 1M tokens | 131K tokens | ✅ |
 | `seaglass-alpha-free` | Seaglass Alpha Free | ❌ | chat | 1M tokens | 131K tokens | ✅ |
 | `subq-savant-1.4-free` | SubQ Savant 1.4 Free | ✅ | chat | 4M tokens | 4M tokens | ✅ |
-**19 curated total: 9 OpenCode + 10 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
-
-### OpenCode Zen (9 models)
-
-| Model ID                      | Name                        | Vision | API  | Context     | Max Output  | Reasoning |
-| ----------------------------- | --------------------------- | ------ | ---- | ----------- | ----------- | --------- |
-| `hy4-flash-free`              | Hy4 Flash Free              | ✅     | chat | 1M tokens   | 65K tokens  | ✅        |
-| `iceman-free`                 | Iceman Free                 | ❌     | chat | 262K tokens | 131K tokens | ✅        |
-| `mimo-v2.6-flash-free`        | MiMo V2.6 Flash Free        | ✅     | chat | 200K tokens | 32K tokens  | ✅        |
-| `nemotron-3.5-lightning-free` | Nemotron 3.5 Lightning Free | ❌     | chat | 262K tokens | 262K tokens | ✅        |
-| `big-pickle`                  | Big Pickle                  | ❌     | chat | 200K tokens | 32K tokens  | ✅        |
-| `deepseek-v4.1-flash-free`    | DeepSeek V4.1 Flash Free    | ✅     | chat | 320K tokens | 64K tokens  | ✅        |
-| `flint-40b-free`              | Flint 40B Free              | ❌     | chat | 262K tokens | 65K tokens  | ✅        |
-| `seaglass-alpha-free`         | Seaglass Alpha Free         | ❌     | chat | 1M tokens   | 131K tokens | ✅        |
-| `nemotron-3.5-super-vl-free`  | Nemotron 3.5 Super VL Free  | ✅     | chat | 1M tokens   | 131K tokens | ✅        |
 
 **Hardening 2026-11-18 (0.9.0)**: added bypasses for all 5 hidden OpenCode free-tier fingerprint gates (`terminal`, Claude Code `ReportFindings` pair, Codex `exec_command` pair, `Edit`/`Read` schema gates, and per-client `x-opencode-session` isolation), fixed full wire-alias restoration (`*_pi`, `run_command*`, `file_edit`, `file_read`) across SSE chunks and multi-turn `tool_calls` history, added automatic 8-attempt retries on transient `429 "overloaded"` bursts, and shipped the optional userspace **WARP `/64` hop engine** (`/bansos warp on`) — live-verified turning a `429 FreeUsageLimitError` on a spent `/64` into an immediate `200 OK` after rotating to a fresh IPv6 `/64`.
 
 **Sweep 2026-11-07 (0.8.1)**: added `iceman-free` (262K/131K) and `inkling-2-small-free` (1M/131K, vision); dropped `pulse-alpha-free` (gone from catalog, `400 Model is unavailable`). Direct OpenCode requests pass `ciphers: OPENCODE_CIPHER_LIST` + `agent: false` to match OpenCode's BoringSSL JA4 cipher-list hash (`5b57614c22b0`).
 
-**Sweep 2026-11-21 (0.9.2)**: added `hy4-flash-free` (1M/65K, vision), `longcat-2.5-free` (1M/262K, vision), and `tidepool-alpha-free` (1M/131K) — all zero-cost in the live zen catalog; dropped `crouton-alpha-free`, `glm-5.3-flash-free`, and `inkling-2-small-free` (all gone from the catalog). `jev-1.13-free` is cataloged at cost 0 but skipped: it is a decision-type model with no tool support, so it cannot serve pi turns.
+**Sweep 2026-11-30 (0.9.4)**: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (gone from the live catalog). `jev-1.13-free` stays out: decision-type output with no tool support.
 
-**Sweep 2026-11-30 (0.9.4)**: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (gone from the live catalog). Added `stealth/glyph-cluster` (256K, reasoning, keyless-verified 200) to KiloCode gateway; dropped `inclusionai/ling-3.2-flash:free` (404 model gone).
-
-**Sweep 2026-12-10 (0.9.5)**: added `flint-v1.1-free` (262K/262K), `muse-ember-1.1-free` (1M/270K, vision), and `subq-savant-1.4-free` (4M/4M, vision) — all zero-cost in the live zen catalog; dropped `beam-free` and `flint-40b-free` (gone from the catalog); synced `deepseek-v4.1-flash-free` to the upstream-advertised 200K/32K. `jev-1.13-free` stays out: decision-type output with no tool support.
+**Sweep 2026-12-10 (0.9.5)**: added `flint-v1.1-free` (262K/262K), `muse-ember-1.1-free` (1M/270K, vision), and `subq-savant-1.4-free` (4M/4M, vision) — all zero-cost in the live zen catalog; dropped `beam-free` and `flint-40b-free` (gone from the catalog); synced `deepseek-v4.1-flash-free` to the upstream-advertised 200K/32K.
 
 **Muse note:** `muse-ember-1.1` is now free on both lanes (`muse-ember-1.1-free` on OpenCode, `meta/muse-ember-1.1:free` on KiloCode) and runs on the chat path. The Responses-API routing (`/v1/responses`) stays in place for muse-spark-class ids, which remain 410-deprecated.
-**Sweep 2026-12-02 (0.9.4 release check)**: dropped `beam-free` (gone from the live zen catalog).
 
-**Muse note:** the muse-class models are 410-deprecated for now, but their Responses-API routing (`/v1/responses`) stays in place — if a muse-class id returns to the catalog it re-routes automatically, no code change needed.
-
-### KiloCode Gateway (10 models)
+### KiloCode Gateway (11 models)
 
 Keyless — 200 requests/hour per IP. No `Authorization` header is sent; the free gateway rejects placeholder tokens.
 
 | Model ID | Name | Vision | Context | Max Output | Reasoning |
 | --- | --- | --- | --- | --- | --- |
 | `kilo-auto/free` | Kilo Auto Free | ❌ | 256K tokens | 32K tokens | ❌ |
-| `liquid/lfm-3-1.7b:free` | LFM 3 1.7B Free | ❌ | 262K tokens | 8K tokens | ✅ |
 | `meta/muse-ember-1.1:free` | Muse Ember 1.1 Free | ✅ | 1M tokens | 524K tokens | ✅ |
 | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | Nemotron 3 Nano Omni Free | ✅ | 256K tokens | 65K tokens | ✅ |
 | `nvidia/nemotron-3-ultra-550b-a55b:free` | Nemotron 3 Ultra Free | ❌ | 1M tokens | 65K tokens | ✅ |
 | `nvidia/nemotron-3.5-lightning:free` | Nemotron 3.5 Lightning Free | ❌ | 1M tokens | 65K tokens | ✅ |
 | `nvidia/nemotron-3.5-super-vl:free` | Nemotron 3.5 Super VL Free | ✅ | 1M tokens | 131K tokens | ✅ |
 | `openrouter/free` | OpenRouter Free (auto) | ✅ | 200K tokens | 65K tokens | ❌ |
-| `particle-ai/particle-1:free` | Particle 1 Free | ✅ | 1M tokens | 943K tokens | ✅ |
 | `recursive/flint-v1.1:free` | Flint 1.1 Free (Kilo) | ❌ | 262K tokens | 235K tokens | ✅ |
 | `reflection/beam-contributor` | Beam 1.0 Contributor | ❌ | 1M tokens | 131K tokens | ✅ |
 | `stealth/glyph-cluster` | Glyph Cluster | ❌ | 256K tokens | 256K tokens | ✅ |
-| Model ID                                             | Name                             | Vision | Context     | Max Output  | Reasoning |
-| ---------------------------------------------------- | -------------------------------- | ------ | ----------- | ----------- | --------- |
-| `kilo-auto/free`                                     | Kilo Auto Free                   | ❌      | 256K tokens | 10K tokens  | ❌         |
-| `nvidia/nemotron-3-ultra-550b-a55b:free`             | Nemotron 3 Ultra Free            | ❌      | 1M tokens   | 65K tokens  | ✅         |
-| `baidu/ernie-5.5-flash-preview:free`                 | ERNIE 5.5 Flash Preview Free     | ❌      | 1M tokens   | 921K tokens | ✅         |
-| `stealth/glyph-cluster`                              | Glyph Cluster Free               | ❌      | 256K tokens | 65K tokens  | ✅         |
-| `liquid/lfm-3-1.7b:free`                             | LFM 3 1.7B Free                  | ❌      | 262K tokens | 8K tokens   | ✅         |
-| `recursive/flint-v1.0:free`                          | Flint v1.0 Free                  | ❌      | 262K tokens | 235K tokens | ✅         |
-| `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | Nemotron 3 Nano Omni Free        | ✅      | 256K tokens | 65K tokens  | ✅         |
-| `openrouter/free`                                    | OpenRouter Free (auto)           | ✅      | 200K tokens | 65K tokens  | ❌         |
-| `nvidia/nemotron-3.5-lightning:free`                 | Nemotron 3.5 Lightning Free      | ❌      | 1M tokens   | 65K tokens  | ✅         |
-| `nvidia/nemotron-3.5-super-vl:free`                  | Nemotron 3.5 Super VL Free       | ✅      | 1M tokens   | 131K tokens | ✅         |
+| `liquid/lfm-3-1.7b:free` | LFM 3 1.7B Free | ❌ | 262K tokens | 8K tokens | ✅ |
 
-**Sweep 2026-11-06**: all 8 survivors chat-verified 200. KiloCode's NVIDIA free endpoints may retain prompts or use them for training; do not send confidential data.
+**Sweep 2026-11-06**: the gateway shed most of its free list; survivors chat-verified 200. KiloCode's NVIDIA free endpoints may retain prompts or use them for training; do not send confidential data.
 
-**Sweep 2026-11-21 (0.9.2)**: dropped `dots-studio/dots-3-note-preview:free` and `cohere/north-mini-code:free` (gone from the gateway); added six keyless chat-verified-200 entries — `reflection/beam-free`, `baidu/ernie-5.5-flash-preview:free`, `inclusionai/ling-3.2-flash:free`, `liquid/lfm-3-1.7b:free`, `particle-ai/particle-1:free`, and `recursive/flint-v1.0:free` (back from the 2026-11-06 removal, now with the `:free` suffix). The other `kilo-auto/*` routers (`balanced`, `efficient`, `frontier`, `small`) are NOT free (dynamic or metered pricing) and stay unregistered. `openrouter/free` stays pinned so a catalog hiccup cannot drop it.
+**Sweep 2026-11-21 (0.9.2)**: added six keyless chat-verified-200 entries. The other `kilo-auto/*` routers (`balanced`, `efficient`, `frontier`, `small`) are NOT free (dynamic or metered pricing) and stay unregistered. `openrouter/free` stays pinned so a catalog hiccup cannot drop it.
 
-**Sweep 2026-12-10 (0.9.5)**: added `reflection/beam-contributor` (1M/131K), `recursive/flint-v1.1:free` (262K/235K), and `meta/muse-ember-1.1:free` (1M/524K, vision) — keyless chat-verified 200 through the proxy; dropped `reflection/beam-free`, `baidu/ernie-5.5-flash-preview:free`, and `recursive/flint-v1.0:free` (gone from the gateway). Synced limits: `stealth/glyph-cluster` 256K output, `particle-ai/particle-1:free` 943K output, `kilo-auto/free` 32K. Skipped `google/gemma-4-31b-it:free` (cataloged free, but its provider answered 429 on every probe) and `scaledown/toolcall:free` (tool-call-only: rejects requests without tools). `liquid/lfm-3-1.7b:free` and `particle-ai/particle-1:free` answered a transient provider 429 during the probe burst; both stay registered (`isFree=true`).
+**Sweep 2026-12-10 (0.9.5)**: added `reflection/beam-contributor` (1M/131K), `recursive/flint-v1.1:free` (262K/235K, replaces `flint-v1.0:free`), and `meta/muse-ember-1.1:free` (1M/524K, vision) — keyless chat-verified `200`; dropped `reflection/beam-free`, `baidu/ernie-5.5-flash-preview:free`, and `recursive/flint-v1.0:free` (gone from the gateway). Synced limits: `stealth/glyph-cluster` 256K output, `kilo-auto/free` 32K.
 
-**Sweep 2026-12-02 (0.9.4 release check)**: dropped `reflection/beam-free` and `particle-ai/particle-1:free` (both `404` keyless — removed from the gateway since the last sweep). `stealth/glyph-cluster` kept: its old sign-in gate is gone and it now answers keyless `200` at `$0`. `scaledown/toolcall:free` is cataloged at `$0` but stays out: it is a tool-only model that rejects plain chat, same category as `jev-1.13-free`.
+**Release check 2026-12-10**: dropped `particle-ai/particle-1:free` — it answered `404` keyless and is gone from the gateway catalog (the probe-burst 429 in the 2026-11-30 check was the model dying, not a transient limit). Skipped `google/gemma-4-31b-it:free` (cataloged free, but its provider answered 429 on every probe) and `scaledown/toolcall:free` (tool-call-only: rejects requests without tools).
 
 Rate limiting is separated internally by upstream: OpenCode uses its UTC-day local guard and its own upstream free quota; Kilo uses a rolling-hour local guard matching its documented 200/hour/IP limit.
 
@@ -136,7 +103,7 @@ Nothing extra is required for normal usage — install in `pi` or `OMP` and pick
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
 | **Default (Direct)**              | **[pi](https://pi.dev)** (Node.js) or **OMP (Oh My Pi)** (Bun). **No** API key, **no** account, **no** extra binaries.                                             | Required |
 | **WARP `/64` Hop** (`/bansos warp on`) | **Nothing manual** — **no** Cloudflare account/token, **no** `warp-cli` app, **no** `sudo`/root, and **no** native IPv6 ISP needed. Linux/macOS/Windows (`x64`/`arm64`) with outbound UDP `2408` open; `wgcf` + `wireproxy` are auto-downloaded & SHA-256-verified on first use (or bring your own via `WARP_WGCF_PATH` / `WARP_WIREPROXY_PATH`). | Optional |
-| **Cloud Relay** (`/bansos deploy`) | A free **Cloudflare** account + *Edit Cloudflare Workers* API token (no credit card), or a **Vercel** API token — useful on networks blocking WireGuard UDP or for KiloCode egress diversity. | Optional |
+| **Cloud Relay** (`/bansos deploy`) | A free **Cloudflare** account + *Edit Cloudflare Workers* API token (no credit card), or a **Vercel** API token via `/bansos deploy vercel` — useful on networks blocking WireGuard UDP or for KiloCode egress diversity. | Optional |
 | **Custom Proxy** (`BANSOS_OPENCODE_PROXY`) | Any HTTP `CONNECT` proxy URL (`http://host:port` or `http://user:pass@host:port`).                                                                                | Optional |
 | **Running tests** (maintainers)   | Node.js `>= 22.6` (`npm test`) or Bun (`bun test`), zero extra npm packages.                                                                                       | Dev only |
 
@@ -243,7 +210,7 @@ Run `/bansos` any time (works identically in **pi** and **OMP**):
 | `/bansos use <URL>`             | Switch to a relay and enable it (added to saved list)                                     |
 | `/bansos list`                  | Show all saved relays (★ = active)                                                        |
 | `/bansos remove <URL>`          | Forget a saved relay (the active one can't be removed)                                    |
-| `/bansos deploy`                | **Deploy a fresh relay** (Cloudflare Workers or Vercel) and switch to it                  |
+| `/bansos deploy`                | **Deploy a fresh relay** (Cloudflare Workers by default; `/bansos deploy vercel` for Vercel) and switch to it |
 | `/bansos hide` / `/bansos show` | Hide or show the `bansos` status-bar entry (default: shown)                               |
 | `/bansos refresh-models`        | Force a model-catalog re-fetch (warns when it fails; list may be stale)                   |
 
@@ -312,15 +279,14 @@ The relay on/off switch, WARP preference, the saved relay list, and the status-b
 /bansos use https://vercel-relay-yyyy.vercel.app   # or switch directly
 ```
 
-### `/bansos deploy` — one-command relay (Cloudflare or Vercel)
+### `/bansos deploy` — one-command Cloudflare relay (Vercel via `/bansos deploy vercel`)
 
-Deploys your own relay and activates it immediately. Pick a platform, paste an API token (used once, **never stored**), optionally name the project — the relay URL is saved and switched on when it goes live.
+Deploys your own relay and activates it immediately. `/bansos deploy` goes straight to the Cloudflare token prompt (the recommended default); run `/bansos deploy vercel` explicitly for Vercel. Paste an API token (used once, **never stored**), optionally name the project — the relay URL is saved and switched on when it goes live.
 
 **Cloudflare Workers (recommended)** — free plan, no credit card, 100 K requests/day (one LLM turn = one relay request, so the daily ceiling is ~20–50× a heavy agentic day). Get a token at [dash.cloudflare.com](https://dash.cloudflare.com) → My Profile → API Tokens → *Create Token* → **Edit Cloudflare Workers** template (or a custom token with Workers Scripts **Edit** + Account Settings **Read**). A free Cloudflare account is enough.
 
 ```text
 /bansos deploy
-  Deploy relay to: Cloudflare Workers (recommended — free, IP diversity)
   Cloudflare API token: <paste>
   Project name (empty = auto):  relay-2026
   Resolving Cloudflare account…
@@ -334,8 +300,7 @@ The generated worker is **hardened**: it embeds a random 32-byte secret minted p
 **Vercel** — needs a Vercel account and token ([vercel.com/account/tokens](https://vercel.com/account/tokens)); Hobby plans cap fast-origin bandwidth (~10 GB), after which deployments return HTTP 402, so treat it as fallback.
 
 ```text
-/bansos deploy
-  Deploy relay to: Vercel (needs an account; Hobby caps bandwidth)
+/bansos deploy vercel
   Vercel API token (vercel-…): <paste>
   Project name (empty = auto):  relay-2026
   Uploading relay to Vercel…

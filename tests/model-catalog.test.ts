@@ -11,7 +11,7 @@ import {
 // gateway allows probing; OpenCode ids cross-checked against zen /zen/v1/models
 // cost=0 entries).
 const opencode = ["big-pickle", "deepseek-v4.1-flash-free", "flint-v1.1-free", "hy4-flash-free", "iceman-free", "mimo-v2.6-flash-free", "muse-ember-1.1-free", "nemotron-3.5-lightning-free", "nemotron-3.5-super-vl-free", "seaglass-alpha-free", "subq-savant-1.4-free"];
-const kilo = ["kilo-auto/free", "liquid/lfm-3-1.7b:free", "meta/muse-ember-1.1:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free", "particle-ai/particle-1:free", "recursive/flint-v1.1:free", "reflection/beam-contributor", "stealth/glyph-cluster"];
+const kilo = ["kilo-auto/free", "liquid/lfm-3-1.7b:free", "meta/muse-ember-1.1:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free", "recursive/flint-v1.1:free", "reflection/beam-contributor", "stealth/glyph-cluster"];
 test("live catalog ids all register and route to the right upstream", () => {
   const models = modelsFromCache({ fetchedAt: 1, opencode, kilo });
   for (const id of opencode) {
@@ -24,7 +24,7 @@ test("live catalog ids all register and route to the right upstream", () => {
     assert.equal(models.find((model: { id: string }) => model.id === id)?.source, "kilo");
     assert.equal(KILO_MODEL_IDS.has(id), true);
   }
-  assert.equal(new Set([...KNOWN_MODELS, ...KILO_MODELS].map((model: { id: string }) => model.id)).size, 23);
+  assert.equal(new Set([...KNOWN_MODELS, ...KILO_MODELS].map((model: { id: string }) => model.id)).size, 22);
   const swapped = modelsFromCache({ fetchedAt: 1, opencode: kilo, kilo: opencode });
   assert.equal(swapped.length, 1); // Only the existing pinned openrouter/free survives.
 });
@@ -34,7 +34,7 @@ test("dead models from every sweep are dropped from the curated lists", () => {
     "beam-free", "flint-40b-free", // 2026-12-10: gone from zen /zen/v1/models
     "reflection/beam-free", "baidu/ernie-5.5-flash-preview:free", "recursive/flint-v1.0:free", // 2026-12-10: gone from kilo gateway
     "longcat-2.5-free", "tidepool-alpha-free", // 2026-11-30: gone from zen /zen/v1/models
-    "inclusionai/ling-3.2-flash:free", // 2026-11-30: gone from kilo gateway (404)
+    "inclusionai/ling-3.2-flash:free", "particle-ai/particle-1:free", // 2026-12-10: gone from kilo gateway (404 keyless)
     "crouton-alpha-free", "glm-5.3-flash-free", "inkling-2-small-free", // 2026-11-21: gone from zen /zen/v1/models
     "dots-studio/dots-3-note-preview:free", "cohere/north-mini-code:free", // 2026-11-21: gone from kilo gateway
     "muse-spark-1.3-contributor-free", "muse-spark-1.2-contributor-free", // 410 deprecated

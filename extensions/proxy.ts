@@ -5,6 +5,7 @@
 import http from "node:http";
 import { Readable } from "node:stream";
 import {
+	BANSOS_DEBUG,
 	HOST,
 	KILO_CHAT_URL,
 	PORT,
@@ -155,8 +156,14 @@ async function serveKiloFallback(
 	if (res.headersSent) return { ok: false, error: "response already started" };
 	// A Kilo 429/403 recorded by an earlier turn must not be re-hammered on
 	// every parked request; the cooldown lifts with the gateway's own window.
+	// It describes the DIRECT egress only: with an eligible relay configured,
+	// the replay goes out through the worker's different IP, so let it try —
+	// if the relay also refuses, the request falls back below with the
+	// cooldown preserved.
 	const kiloCooldown = upstreamHealth.cooldown("kilo", KILO_FALLBACK_MODEL);
-	if (kiloCooldown) {
+	const relayEligible =
+		getRelayState().enabled && getRelayState().url !== "";
+	if (kiloCooldown && !relayEligible) {
 		return {
 			ok: false,
 			error: `kilo ${kiloCooldown.kind} cooldown (${Math.max(1, Math.ceil((kiloCooldown.until - Date.now()) / 1000))}s)`,
@@ -232,7 +239,14 @@ async function serveKiloFallback(
 		);
 		return { ok: true };
 	}
-	const text = await response.text();
+	let text: string;
+	try {
+		text = await response.text();
+	} catch (e) {
+		// A client disconnect aborts the upstream read too: report through the
+		// normal result path instead of throwing past the request handler.
+		return { ok: false, error: String(e).slice(0, 200) };
+	}
 	const out = rewriteModelInJson(text, requestedModel);
 	res.writeHead(response.status, headers);
 	res.end(out);
@@ -778,9 +792,12 @@ export function startProxy(
 								// `/bansos warp off` (autoHop: false) or BANSOS_WARP_AUTO=0
 								// landing mid-flight must not be resurrected by an
 								// in-flight recovery: the opt-out is re-checked before
-								// the hop and again before re-activating reactive mode.
+								// the hop and again before re-activating reactive mode,
+								// each time against the CURRENT persisted state rather
+								// than the dispatch-time snapshot.
 								const warpOptedOut =
-									!WARP_AUTO_RECOVERY || relayState.warp?.autoHop === false;
+									!WARP_AUTO_RECOVERY ||
+									getRelayState().warp?.autoHop === false;
 								if (warpOptedOut) {
 									log("info", "WARP auto-recovery opted out mid-flight; skipping hop", {
 										model,
@@ -809,7 +826,12 @@ export function startProxy(
 										) {
 											// The binary install + hop can take minutes;
 											// `/bansos warp off` may have landed meanwhile.
-											if (!(!WARP_AUTO_RECOVERY || relayState.warp?.autoHop === false))
+											if (
+												!(
+													!WARP_AUTO_RECOVERY ||
+													getRelayState().warp?.autoHop === false
+												)
+											)
 												setWarpAutoActivated(true);
 											burnOpenCodeSession(clientKey, sentSession);
 											continue;
@@ -915,7 +937,15 @@ export function startProxy(
 								toolAliases,
 							);
 						} else {
-							let data = await response.text();
+							let data: string;
+							try {
+								data = await response.text();
+							} catch (e) {
+								// A disconnect aborts the body read: the handler's own
+								// cleanup ends the response, so just surface the reason.
+								log("warn", "upstream body read failed", { error: String(e) });
+								return;
+							}
 							const restorer = buildAliasRestorer(toolAliases);
 							if (restorer) data = restorer(data);
 							res.writeHead(response.status, outHeaders);

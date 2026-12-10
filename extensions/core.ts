@@ -16,7 +16,7 @@ export const PORT = Number(process.env.BANSOS_PORT) || 18080;
 export const HOST = "127.0.0.1";
 export const API = "https://opencode.ai/zen/v1"; // models catalog only — chat moved to /inference/v1
 
-const BANSOS_DEBUG = process.env.BANSOS_DEBUG === "1";
+export const BANSOS_DEBUG = process.env.BANSOS_DEBUG === "1";
 
 // State lives next to the agent install when the extension is loaded from
 // either agent's package dir:

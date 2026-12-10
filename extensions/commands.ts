@@ -148,64 +148,61 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 				if (s.url) ensureRelay(s, s.url, addLabel, auth);
 			};
 			const doDeploy = async (platform?: string) => {
-				// Token prompted (not stored). pi's input has no secret mode — shows while typing.
-				const target =
-					platform ||
-					(await ctx.ui.select("Deploy relay to", [
-						"Cloudflare Workers (recommended — free, IP diversity)",
-						"Vercel (needs an account; Hobby caps bandwidth)",
-					])) ||
-					"";
-				const isCloudflare = target.startsWith("Cloudflare");
-				const defaultName = `relay-${Date.now().toString(36)}`;
-				const token = (
-					await ctx.ui.input(
-						isCloudflare
-							? "Cloudflare API token (dash.cloudflare.com → My Profile → API Tokens):"
-							: "Vercel API token (vercel-…):",
-						"",
-					)
-				)?.trim();
-				if (!token) {
-					ctx.ui.notify("Deploy cancelled — no token", "warning");
-					return;
-				}
-				const name =
-					(
-						await ctx.ui.input("Project name (empty = auto):", defaultName)
-					)?.trim() || defaultName;
-				renderStatus(ctx.ui, "deploying relay…");
-				try {
-					if (isCloudflare) {
-						const { url, auth } = await deployCloudflareRelay(
-							token,
-							name,
-							(m) => ctx.ui.notify(m, "info"),
+			// Token prompted (not stored). pi's input has no secret mode — shows while typing.
+			// Cloudflare is the default (free, IP diversity); Vercel is reachable
+			// explicitly via `/bansos deploy vercel`. A cancelled/miscased
+			// argument used to fall through to the Vercel token prompt.
+			const arg = (platform || "").trim().toLowerCase();
+			const isCloudflare =
+				!arg || arg === "cloudflare" || arg === "cf" || arg === "workers";
+			const defaultName = `relay-${Date.now().toString(36)}`;
+			const token = (
+				await ctx.ui.input(
+					isCloudflare
+						? "Cloudflare API token (dash.cloudflare.com → My Profile → API Tokens):"
+						: "Vercel API token (vercel-…):",
+					"",
+				)
+			)?.trim();
+			if (!token) {
+				ctx.ui.notify("Deploy cancelled — no token", "warning");
+				return;
+			}
+			const name =
+				(await ctx.ui.input("Project name (empty = auto):", defaultName))?.trim() ||
+				defaultName;
+			renderStatus(ctx.ui, "deploying relay…");
+			try {
+				if (isCloudflare) {
+					const { url, auth } = await deployCloudflareRelay(
+						token,
+						name,
+						(m) => ctx.ui.notify(m, "info"),
+					);
+					if (commit((s) => setRelay(s, true, url, `deployed ${name}`, auth)))
+						ctx.ui.notify(`✓ Deployed & active: ${url}`, "info");
+					else
+						ctx.ui.notify(
+							`Deployed ${url} but not saved — run /bansos use ${url} once the state file is writable`,
+							"warning",
 						);
-						if (commit((s) => setRelay(s, true, url, `deployed ${name}`, auth)))
-							ctx.ui.notify(`✓ Deployed & active: ${url}`, "info");
-						else
-							ctx.ui.notify(
-								`Deployed ${url} but not saved — run /bansos use ${url} once the state file is writable`,
-								"warning",
-							);
-					} else {
-						const url = await deployVercelRelay(token, name, (m) =>
-							ctx.ui.notify(m, "info"),
+				} else {
+					const url = await deployVercelRelay(token, name, (m) =>
+						ctx.ui.notify(m, "info"),
+					);
+					if (commit((s) => setRelay(s, true, url, `deployed ${name}`)))
+						ctx.ui.notify(`✓ Deployed & active: ${url}`, "info");
+					else
+						ctx.ui.notify(
+							`Deployed ${url} but not saved — run /bansos use ${url} once the state file is writable`,
+							"warning",
 						);
-						if (commit((s) => setRelay(s, true, url, `deployed ${name}`)))
-							ctx.ui.notify(`✓ Deployed & active: ${url}`, "info");
-						else
-							ctx.ui.notify(
-								`Deployed ${url} but not saved — run /bansos use ${url} once the state file is writable`,
-								"warning",
-							);
-					}
-				} catch (e) {
-					renderStatus(ctx.ui);
-					ctx.ui.notify(`Deploy failed: ${(e as Error).message}`, "error");
 				}
-			};
+			} catch (e) {
+				renderStatus(ctx.ui);
+				ctx.ui.notify(`Deploy failed: ${(e as Error).message}`, "error");
+			}
+		};
 			const switchRelay = async () => {
 				if (!relayState.relays.length) {
 					ctx.ui.notify("No saved relays yet", "warning");
@@ -528,7 +525,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 					"Switch relay…",
 					"Remove relay…",
 					"Set URL",
-					"Deploy relay… (Cloudflare / Vercel)",
+					"Deploy relay… (Cloudflare — default; /bansos deploy vercel for Vercel)",
 					"List saved relays",
 					statusBarItem,
 				]);
@@ -568,7 +565,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 						)
 					)
 						flash();
-				} else if (choice === "Deploy relay… (Cloudflare / Vercel)") {
+				} else if (choice === "Deploy relay… (Cloudflare — default; /bansos deploy vercel for Vercel)") {
 					await doDeploy();
 				} else if (choice === "List saved relays") {
 					showList();

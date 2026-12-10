@@ -2,8 +2,12 @@
  * Relay pool: persisted relay config, health-ordered failover transport, and
  * one-command Vercel/Cloudflare Worker deployment.
  */
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
 	UPSTREAM_OPENCODE,
@@ -110,11 +114,13 @@ export function loadRelayState(): RelayState {
 export type SaveResult = { ok: true } | { ok: false; error: string };
 export function saveRelayState(s: RelayState): SaveResult {
 	// Other processes re-read this file on every change: write a temp file
-	// and rename so they never see a half-written one.
+	// and rename so they never see a half-written one. The temp file is
+	// created exclusively with 0600 so a concurrent writer's file (or a
+	// guessed name) can never inherit wider permissions.
 	const tmp = `${RELAY_STATE_FILE}.${process.pid}.tmp`;
 	try {
 		fs.mkdirSync(path.dirname(RELAY_STATE_FILE), { recursive: true });
-		fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
+		fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600, flag: "wx" });
 		fs.renameSync(tmp, RELAY_STATE_FILE);
 		return { ok: true };
 	} catch (e) {
@@ -218,6 +224,98 @@ function orderedRelayCandidates(): string[] {
 // Catalog served at GET /v1/models — ONLY the alive free models we register.
 // Set after health checks. Prevents paid/other upstream models from leaking
 // through the proxy's /v1/models (opencode returns 60 models incl. 54 paid).
+// BANSOS_DEBUG for the gated relay debug log (mirrors core.ts).
+const BANSOS_DEBUG = process.env.BANSOS_DEBUG === "1";
+
+/** True for the worker's bare auth reject `{"error":"unauthorized"}` — the
+ *  hardened worker's own 401, distinct from structured upstream 401 bodies.
+ *  Reads a clone so the original response stays streamable to the caller. */
+async function isWorkerUnauthorized(res: Response): Promise<boolean> {
+	try {
+		const j = (await res.clone().json()) as { error?: unknown };
+		return j?.error === "unauthorized";
+	} catch {
+		return false;
+	}
+}
+
+/** Raw `https.request` straight to the worker. The omp host wraps the global
+ *  fetch and drops `x-relay-auth`, so the hardened worker answered a bare 401
+ *  on every relayed call; this bypass keeps the credential header intact and
+ *  streams the response with backpressure (`Readable.toWeb`). */
+function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
+	const { promise, resolve, reject } = Promise.withResolvers<Response>();
+	const u = new URL(urlStr);
+	const flat: Record<string, string> = {};
+	const h = opts.headers as
+		| { forEach?: (cb: (v: string, k: string) => void) => void }
+		| Record<string, string>
+		| undefined;
+	if (h && typeof h.forEach === "function")
+		h.forEach((v: string, k: string) => (flat[k.toLowerCase()] = v));
+	else if (h)
+		for (const [k, v] of Object.entries(h)) flat[k.toLowerCase()] = String(v);
+	// Host must name the connection target: callers stamp the active relay's
+	// host into the shared headers, so a failover attempt would otherwise
+	// send relay #1's Host to relay #2 (Cloudflare rejects the mismatch).
+	flat.host = u.host;
+	const lib = u.protocol === "http:" ? http : https;
+	const req = lib.request(
+		{
+			protocol: u.protocol,
+			hostname: u.hostname,
+			port: u.port || undefined,
+			path: `${u.pathname}${u.search}`,
+			method: opts.method || "GET",
+			headers: flat,
+		},
+		(res) => {
+			const status = res.statusCode ?? 502;
+			if (BANSOS_DEBUG) {
+				try {
+					fs.appendFileSync(
+						"/tmp/bansos-relay-debug.log",
+						JSON.stringify({
+							ts: new Date().toISOString(),
+							host: u.host,
+							status,
+							authSha: flat["x-relay-auth"]
+								? createHash("sha256").update(flat["x-relay-auth"]).digest("hex").slice(0, 12)
+								: "-",
+							tgt: flat["x-relay-target"],
+							pth: flat["x-relay-path"],
+							hostH: flat["host"],
+							clen: flat["content-length"],
+							bodyLen: (opts.body as Buffer | undefined)?.length,
+						}) + "\n",
+					);
+				} catch {}
+			}
+			const resHeaders: Record<string, string> = {};
+			for (const [k, v] of Object.entries(res.headers)) {
+				if (k === "connection" || k === "keep-alive" || k === "transfer-encoding" || k === "content-length") continue;
+				resHeaders[k] = Array.isArray(v) ? v.join(", ") : String(v);
+			}
+			if (status === 204 || status === 205 || status === 304) {
+				res.resume();
+				resolve(new Response(null, { status, headers: resHeaders }));
+				return;
+			}
+			resolve(new Response(Readable.toWeb(res), { status, headers: resHeaders }));
+		},
+	);
+	req.on("error", reject);
+	const sig = opts.signal as AbortSignal | undefined;
+	if (sig) {
+		if (sig.aborted) req.destroy(new Error("aborted"));
+		else sig.addEventListener("abort", () => req.destroy(new Error("aborted")), { once: true });
+	}
+	const body = opts.body as Buffer | Uint8Array | string | undefined;
+	if (body !== undefined && body !== null && body !== "") req.write(body as never);
+	req.end();
+	return promise;
+}
+
 export async function relayFetch(
 	url: string,
 	opts: RequestInit = {},
@@ -235,29 +333,60 @@ export async function relayFetch(
 			? transport.opencodeFetch(url, opts)
 			: transport.fetch(url, opts);
 	const u = new URL(url);
+	// Catalog/health GETs are replay-safe; an inference POST may already have
+	// been delivered when a timeout fires, so those run without the connect
+	// deadline (the caller's own 300 s signal still applies).
+	const replaySafe = (opts.method ?? "GET").toUpperCase() !== "POST";
 	let lastError: unknown = null;
 	for (const relay of candidates) {
-		// Bound only the connection/headers phase. Once headers arrive the
-		// stream may legitimately run for minutes; aborting it on this timer
-		// would truncate the reply.
-		const connectAbort = new AbortController();
-		const timer = setTimeout(
-			() => connectAbort.abort(new Error(`relay ${relay} connect timeout`)),
-			RELAY_CONNECT_TIMEOUT_MS,
-		);
+		const connectAbort = replaySafe ? new AbortController() : null;
+		const timer = connectAbort
+			? setTimeout(
+					() => connectAbort.abort(new Error(`relay ${relay} connect timeout`)),
+					RELAY_CONNECT_TIMEOUT_MS,
+				)
+			: undefined;
 		const signal = opts.signal
-			? AbortSignal.any([opts.signal, connectAbort.signal])
-			: connectAbort.signal;
+			? connectAbort
+				? AbortSignal.any([opts.signal, connectAbort.signal])
+				: opts.signal
+			: connectAbort?.signal;
 		try {
 			noteRelayHit();
-			const headers = new Headers(opts.headers);
-			headers.set("x-relay-target", `${u.protocol}//${u.host}`);
-			headers.set("x-relay-path", `${u.pathname}${u.search}`);
+			const sendViaRelay = async (auth?: string): Promise<Response> => {
+				const headers = new Headers(opts.headers);
+				headers.set("x-relay-target", `${u.protocol}//${u.host}`);
+				headers.set("x-relay-path", `${u.pathname}${u.search}`);
+				if (auth) headers.set("x-relay-auth", auth);
+				const r = await relayHttpsFetch(relay, { ...opts, headers, signal });
+				responseVia.set(r, relay);
+				return r;
+			};
 			const relayAuth = state.relays.find((r) => r.url === relay)?.auth;
-			if (relayAuth) headers.set("x-relay-auth", relayAuth);
-			const res = await transport.fetch(relay, { ...opts, headers, signal });
-			clearTimeout(timer);
-			responseVia.set(res, relay);
+			let res = await sendViaRelay(relayAuth);
+			let worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+			if (worker401) {
+				// Bare worker 401 = our stored secret is stale. Secrets rotate
+				// when another process redeploys the worker; this process keeps
+				// the snapshot it loaded at boot. Reload state from disk and
+				// retry once with the fresh secret instead of surfacing a
+				// credential error for a local bookkeeping lag.
+				await res.arrayBuffer().catch(() => undefined);
+				const fresh = resolveRelayState();
+				const freshAuth = fresh.relays.find((r) => r.url === relay)?.auth;
+				if (freshAuth && freshAuth !== relayAuth) {
+					res = await sendViaRelay(freshAuth);
+					worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+				}
+				if (worker401) {
+					// Still rejected with the on-disk secret: bad/stale relay.
+					// Cool it down and roll/fall back like other relay faults.
+					markRelayFailure(relay, res.status);
+					await res.arrayBuffer().catch(() => undefined);
+					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth)`);
+					continue;
+				}
+			}
 			// 401 from a hardened worker = auth mismatch; distinct from the
 			// upstream's own 401 (which reaches us as a 401 relay RESPONSE
 			// body passthrough — but a bare 401 from the worker itself means
@@ -266,7 +395,8 @@ export async function relayFetch(
 			if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 408 && res.status !== 403)) {
 				// Success, or a client error that is OUR payload's fault (400/
 				// 401/404…) — rolling to another relay would replay the same
-				// failure. 4xx-except-429/408/403 returns as-is.
+				// failure. 4xx-except-429/408/403 returns as-is. (Worker 401s
+				// are handled above and never reach here.)
 				markRelaySuccess(relay);
 				return res;
 			}
@@ -513,16 +643,18 @@ export async function deployCloudflareRelay(
 	onProgress?.("Uploading relay worker to Cloudflare…");
 	const relayAuth = randomBytes(32).toString("hex");
 	const formData = new FormData();
+	// `File` carries the part filename in both Bun and Node ≥ 18; Bun drops
+	// the third FormData.append argument of a Blob, which made Cloudflare
+	// reject the upload with 10021 "No such module: index.js".
 	formData.append(
 		"index.js",
-		new Blob([buildCloudflareRelayWorker(relayAuth)], {
+		new File([buildCloudflareRelayWorker(relayAuth)], "index.js", {
 			type: "application/javascript+module",
 		}),
-		"index.js",
 	);
 	formData.append(
 		"metadata",
-		new Blob(
+		new File(
 			[
 				JSON.stringify({
 					main_module: "index.js",
@@ -530,9 +662,9 @@ export async function deployCloudflareRelay(
 					observability: { enabled: true },
 				}),
 			],
+			"metadata.json",
 			{ type: "application/json" },
 		),
-		"metadata.json",
 	);
 	const uploadRes = await fetch(
 		`${CLOUDFLARE_API}/accounts/${accountId}/workers/scripts/${scriptName}`,

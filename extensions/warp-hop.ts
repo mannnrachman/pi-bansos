@@ -1053,13 +1053,20 @@ export class WarpHopEngine {
 	): Promise<HopResult> {
 		if (this.hopping) return this.hopping;
 		// A cold start writes the same account/profile the hop is about to
-		// replace; let it settle so the two never interleave.
-		if (this.starting) await this.starting.then(
-			() => undefined,
-			() => undefined,
-		);
-		if (this.hopping) return this.hopping;
-		this.hopping = this.hopInternal(opts).finally(() => {
+		// replace, so the rotation waits for it to settle — but the queued
+		// hop is published IMMEDIATELY: pendingHop() stays observable for
+		// callers that must not dispatch while a rotation (even a queued
+		// one) is due.
+		const starting = this.starting;
+		const queued = (async () => {
+			if (starting)
+				await starting.then(
+					() => undefined,
+					() => undefined,
+				);
+			return this.hopInternal(opts);
+		})();
+		this.hopping = queued.finally(() => {
 			this.hopping = null;
 		});
 		return this.hopping;

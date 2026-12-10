@@ -565,16 +565,16 @@ test("WarpHopEngine: ensureStarted joins an in-flight hop instead of re-register
 	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-race-"));
 	try {
 		const counters = { registers: 0, spawns: 0 };
-		let release!: () => void;
-		const gate = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const engine = raceEngine(dir, counters, gate);
+		const gate = Promise.withResolvers<void>();
+		const release = gate.resolve;
+		const engine = raceEngine(dir, counters, gate.promise);
 
 		const hop = engine.hop({ force: true });
 		await new Promise((r) => setImmediate(r)); // register is now in flight
 		const started = engine.ensureStarted();
 		await new Promise((r) => setImmediate(r));
+		// Ordering proof: no second account may register while the gate holds.
+		assert.equal(counters.registers, 1, "registration must wait behind the gate");
 		release();
 
 		const [hopResult, startResult] = await Promise.all([hop, started]);
@@ -593,16 +593,16 @@ test("WarpHopEngine: a hop waits for an in-flight start before replacing the acc
 	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-race2-"));
 	try {
 		const counters = { registers: 0, spawns: 0 };
-		let release!: () => void;
-		const gate = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const engine = raceEngine(dir, counters, gate);
+		const gate = Promise.withResolvers<void>();
+		const release = gate.resolve;
+		const engine = raceEngine(dir, counters, gate.promise);
 
 		const start = engine.ensureStarted();
 		await new Promise((r) => setImmediate(r));
 		const hop = engine.hop({ force: true });
 		await new Promise((r) => setImmediate(r));
+		// Ordering proof: the queued hop must not register while the gate holds.
+		assert.equal(counters.registers, 1, "hop registration must wait behind the gate");
 		release();
 
 		const [startResult, hopResult] = await Promise.all([start, hop]);

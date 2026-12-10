@@ -196,6 +196,16 @@ export function warmProactiveWarp(reason: string): Promise<void> {
 				detail: burnt ? "this /64 already hit the free wall today" : decision.detail,
 			});
 			const hop = await hopAndTrack({ force: burnt });
+			// The rotation can take minutes (binary install + registration):
+			// `/bansos warp off` landing during it must not leave a tunnel up
+			// after opt-out reported OFF.
+			if (optedOut()) {
+				await warpEngine.stop();
+				log("info", "WARP proactive warm-up: opted out mid-rotation; tunnel stopped", {
+					reason,
+				});
+				return;
+			}
 			if (!hop.ok || hop.samePrefix) {
 				proactivePolicy.noteHopFailure();
 				log("warn", "WARP proactive warm-up hop failed", {
