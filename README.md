@@ -18,6 +18,7 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 - [Relay (optional)](#relay-optional)
 - [Data files](#data-files)
 - [Notes](#notes)
+- [Source layout (maintainers)](#source-layout-maintainers)
 - [Uninstall](#uninstall)
 - [License](#license)
 
@@ -29,11 +30,11 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 - **Instant startup** — the model catalog is cached locally and registered without waiting on upstream; it refreshes in the background
 - **Auto health-check** — only catalog-listed models registered; dead ones skipped silently
 - **Local-only proxy** — binds to `127.0.0.1`, nothing exposed externally; one proxy per loaded extension, shared by every session that uses it (including OMP's in-process subagents)
-- **Optional WARP `/64` outbound hop engine (no cloud account, no root)** — route OpenCode traffic through a local userspace WireGuard proxy (`wgcf` + `wireproxy` on `127.0.0.1:42901`, pinned to dedicated IPv6 `/64` blocks while keeping BoringSSL JA4 TLS ciphers intact); when an IP hits a `429` quota or `403` IP-flag wall, it automatically rotates to a fresh `/64` and retries the turn — **reactively, even before `/bansos warp on`** (binaries auto-install on first need; opt out with `/bansos warp off` or `BANSOS_WARP_AUTO=0`). If the fresh `/64` is already spent too (WARP blocks are shared), the turn is replayed on the **KiloCode free gateway** instead of failing.
+- **Optional WARP `/64` outbound hop engine (no cloud account, no root)** — route OpenCode traffic through a local userspace WireGuard proxy (`wgcf` + `wireproxy` on `127.0.0.1:42901`, pinned to dedicated IPv6 `/64` blocks while keeping BoringSSL JA4 TLS ciphers intact); when an IP hits a `429` quota or `403` IP-flag wall, it automatically rotates to a fresh `/64` and retries the turn — **reactively, even before `/bansos warp on`** (binaries auto-install on first need; opt out with `/bansos warp off` or `BANSOS_WARP_AUTO=0`). Concurrent turns share one serialized tunnel lifecycle: a turn joins an in-flight start/hop instead of registering a second tunnel. If the fresh `/64` is already spent too (WARP blocks are shared), the turn is replayed on the **KiloCode free gateway** instead of failing.
 - **Proactive WARP `/64` rotation (on by default)** — OpenCode's free quota is metered per egress IP, so a busy session spends a block long before the daily reset. The session start now warms the tunnel in the background (binaries installed, first `/64` rotated before a turn needs it), and every turn checks whether the current block has done its share — by default **20 turns or 20 minutes**, whichever comes first — and rotates *ahead* of the wall instead of spending a refused turn on the `429`. A turn that arrives during a rotation joins the in-flight hop instead of starting a second tunnel (the pre-dispatch wait is capped at 20 s, then the request lane waits for the same hop), so it never goes out on the block being retired. Tune with `BANSOS_WARP_ROTATE_EVERY` / `BANSOS_WARP_ROTATE_MINUTES`; opt out with `/bansos warp proactive off` or `BANSOS_WARP_PROACTIVE=0`.
-- **Optional cloud relay egress with automatic failover** — route through a **Cloudflare Workers** (one command, free, no card) or Vercel relay to dodge per-IP rate limits; a 429/403/unreachable relay cools down (escalating backoff) and the request rolls to the next healthy relay or goes direct — toggled live via `/bansos`
+- **Optional cloud relay egress with automatic failover** — route through a **Cloudflare Workers** (one command, free, no card) or Vercel relay to dodge per-IP rate limits; a 429/403/unreachable relay cools down (escalating backoff) and the request rolls to the next healthy relay or goes direct — toggled live via `/bansos`. Each attempt is bounded by a 20 s connect/headers timeout, cooling relays are skipped while a healthy one exists, and the relay state file (which holds auth secrets) is written `0600`.
 - **OpenCode free-tier fingerprint hardened (all 5 gates)** — auto-tracks the live `opencode-ai` dev-wire UA, matches BoringSSL JA4 ClientHello ciphers (`5b57614c22b0`), isolates `ses_…` sessions per downstream client, injects `<env>` and verbatim `read` + `shell` schemas, and round-trip aliases gated tool names/pairs/schemas (`terminal`, Claude Code `ReportFindings`, Codex `exec_command`, `Edit`/`Read`, and colliding names) across both SSE replies and multi-turn history
-- **Smart 429/403 triage + transient overload retry** — transient `429 "The inference service is overloaded"` responses are retried automatically in-place (up to 8×, `800 → 4000 ms` backoff) without burning your session or triggering a cooldown; real quota `429 FreeUsageLimitError` cools just that model and, after a WARP hop still hits a spent `/64`, is replayed on the KiloCode free gateway so the client gets a `200`; IP-flag `403 "abusive traffic"` fails fast with an egress switch hint (`/bansos warp on` or `/bansos deploy`), and shape-gate `403` rotates the session and surfaces the error cleanly
+- **Smart 429/403 triage + transient overload retry** — transient `429 "The inference service is overloaded"` responses are retried automatically in-place (up to 8×, `800 → 4000 ms` backoff) without burning your session or triggering a cooldown; real quota `429 FreeUsageLimitError` cools just that model and, after a WARP hop still hits a spent `/64`, is replayed on the KiloCode free gateway so the client gets a `200`; IP-flag `403 "abusive traffic"` fails fast with an egress switch hint (`/bansos warp on` or `/bansos deploy`), and shape-gate `403` rotates the session and surfaces the error cleanly. The Kilo fallback follows the client's abort signal and clamps an inherited large output cap to the fallback model's limit.
 - **Auto port bump** — if port 18080 is taken, automatically tries the next one (up to 18100)
 
 ## Models
@@ -172,7 +173,7 @@ Restart OMP after. Check version: `omp plugin list` (should show `pi-bansos@…`
 
 ### Running tests (maintainers)
 
-The 33-test suite runs with zero extra packages under either Node.js (`>= 22.6`) or Bun (`omp`):
+The 53-test suite runs with zero extra packages under either Node.js (`>= 22.6`) or Bun (`omp`); it includes an end-to-end proxy test against a fake upstream HTTP server (wire rewriting, alias restore, and Kilo routing):
 
 ```bash
 npm test
@@ -321,9 +322,9 @@ pi-bansos writes its state into the **agent directory of the host that loaded it
 
 | File / Directory                | Purpose                                                                                      |
 | ------------------------------- | -------------------------------------------------------------------------------------------- |
-| `pi-bansos-relay-state.json`    | Relay on/off, saved relays (incl. auth secrets), WARP toggle, and status-bar preference      |
+| `pi-bansos-relay-state.json`    | Relay on/off, saved relays (incl. auth secrets), WARP toggle, and status-bar preference; written `0600` |
 | `bansos-models.json`            | Cached upstream model catalog for instant startup, refreshed in background                   |
-| `bansos-opencode-version.json`  | Cached latest `opencode-ai` dev-wire User-Agent stamp                                        |
+| `bansos-opencode-version.json`  | Cached latest `opencode-ai` dev-wire User-Agent stamp; read on an offline start               |
 | `bansos-warp/`                  | Optional WARP `/64` hop binaries (`bin/wgcf`, `bin/wireproxy`) and WireGuard/wireproxy state |
 | `bansos-warp/burnt-blocks.json` | `/64` blocks that hit the free wall today, so a hop never lands on one of them again          |
 
@@ -338,6 +339,26 @@ All state lives outside the package directory, so npm updates never wipe it. The
 - Every `Retry-After` returned to OpenCode is clamped to **240 s** so a multi-hour upstream quota countdown never trips `retry.maxDelayMs`; the unclamped hint is still used internally for cooldown escalation
 - OpenCode's free limits are dynamic and metered per account/workspace/network — a shared or CGNAT IP can be flagged because of *other* users, which is where `/bansos warp on` or `/bansos deploy` helps immediately
 - Catalog specs (context, max output, modalities) come from the curated model lists in the extension; the cache only stores which IDs are alive
+- Threshold compaction is **not** auto-continued by default; set `BANSOS_AUTO_CONTINUE=1` to let pi-bansos queue the next step after a `threshold` compaction
+
+## Source layout (maintainers)
+
+The extension is a set of small modules under `extensions/`; `index.ts` is only the factory glue (catalog load, provider registration, command, session hooks):
+
+| Module | Responsibility |
+| --- | --- |
+| `core.ts` | Agent state path, logging, upstream endpoints, BoringSSL-cipher fetch, local flood guard, injectable transport |
+| `wire.ts` | OpenCode v3 fingerprint: UA cache/override, `ses_…` sessions, request headers, tool aliases, `<env>` note |
+| `models.ts` | Curated model definitions and the live catalog cache/subset served at `/v1/models` |
+| `stream.ts` | SSE/JSON piping, cross-chunk carry bound, tool-alias restoration |
+| `health.ts` | Reactive `429`/`403` triage, session burn, per-model/egress cooldowns |
+| `relay.ts` | Relay state, health-ordered failover, Vercel/Cloudflare Worker deployment |
+| `warp-runtime.ts` | WARP hop engine, reactive recovery, proactive `/64` rotation |
+| `proxy.ts` | Local OpenAI-compatible proxy: OpenCode and Kilo lanes, Kilo fallback |
+| `commands.ts` | `/bansos` command and TUI status bar |
+| `warp-hop.ts`, `proactive-hop.ts`, `upstream-health.ts`, `kilo-fallback.ts` | Pure engines/helpers with their own unit tests |
+
+The proxy accepts an injected `Transport` (`startProxy({ port, transport })`), which is how `tests/proxy-integration.test.ts` drives real routing against a fake upstream HTTP server without touching the network.
 
 ## Uninstall
 
