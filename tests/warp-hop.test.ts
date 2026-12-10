@@ -93,6 +93,7 @@ test("WarpHopEngine: start, fresh /64 hop, cooldown guard, and account backup re
 
 		let clock = 1_000_000;
 		let regCounter = 0;
+		let spawned = 0;
 		let failNextRegister = false;
 		const ips = [
 			"2606:4700:110:1::10", // initial start
@@ -131,15 +132,17 @@ test("WarpHopEngine: start, fresh /64 hop, cooldown guard, and account backup re
 				return { code: 1, stdout: "", stderr: "unexpected" };
 			},
 			spawnDaemon: () => {
+				spawned++;
 				const fake = new EventEmitter() as any;
 				fake.pid = 12345;
 				fake.kill = () => fake.emit("exit", 0);
 				return fake;
 			},
-			traceFn: async () => ({
-				ip: ips[Math.min(ipIdx++, ips.length - 1)]!,
-				warp: "on",
-			}),
+			traceFn: async () => {
+				// Nothing to adopt before our first spawn: the port is dark.
+				if (spawned === 0) return null;
+				return { ip: ips[Math.min(ipIdx++, ips.length - 1)]!, warp: "on" };
+			},
 		});
 
 		assert.equal(await engine.ensureStarted(), true);
@@ -275,6 +278,7 @@ test("WarpHopEngine: a spent /64 is marked per UTC day, persisted, and skipped b
 			"2606:4700:110:4::10", // fresh after re-registering
 		];
 		let ipIdx = 0;
+		let spawned = 0;
 		const makeEngine = () =>
 			new WarpHopEngine({
 				dataDir: dir,
@@ -302,22 +306,26 @@ test("WarpHopEngine: a spent /64 is marked per UTC day, persisted, and skipped b
 					return { code: 1, stdout: "", stderr: "unexpected" };
 				},
 				spawnDaemon: () => {
+					spawned++;
 					const fake = new EventEmitter() as any;
 					fake.pid = 33333;
 					fake.kill = () => fake.emit("exit", 0);
 					return fake;
 				},
-				traceFn: async () => ({
-					ip: ips[Math.min(ipIdx++, ips.length - 1)]!,
-					warp: "on",
-				}),
+				traceFn: async () => {
+					// Nothing to adopt before our first spawn: the port is dark.
+					if (spawned === 0) return null;
+					return { ip: ips[Math.min(ipIdx++, ips.length - 1)]!, warp: "on" };
+				},
 			});
 
-		// The wall came through the tunnel on ips[0]: a hop that burns it marks
-		// that /64, and the hop itself moves to ips[1].
+		// The wall came through the tunnel on ips[0]: the request path records
+		// the block it left from (markBurnt) before rotating, so no later hop
+		// may land on it.
 		const engine = makeEngine();
 		assert.equal(await engine.ensureStarted(), true);
-		const first = await engine.hop({ force: true, burnCurrent: true });
+		engine.markBurnt(ips[0]);
+		const first = await engine.hop({ force: true });
 		assert.equal(first.ok, true);
 		assert.equal(first.samePrefix, false);
 		assert.equal(first.ip, ips[1]);
@@ -542,10 +550,14 @@ function raceEngine(dir: string, counters: { registers: number; spawns: number }
 			fake.kill = () => fake.emit("exit", 0);
 			return fake;
 		},
-		traceFn: async () => ({
-			ip: `2606:4700:110:${counters.registers}::10`,
-			warp: "on",
-		}),
+		traceFn: async () => {
+			// Nothing to adopt before our first spawn: the port is dark.
+			if (counters.spawns === 0) return null;
+			return {
+				ip: `2606:4700:110:${counters.registers}::10`,
+				warp: "on",
+			};
+		},
 	});
 }
 

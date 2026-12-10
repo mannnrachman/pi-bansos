@@ -612,6 +612,10 @@ export function startProxy(
 						const sentSession = currentOpenCodeSession(clientKey);
 						let response: Response | null = null;
 						let via = "direct";
+						// The egress this attempt leaves from: a concurrent proactive
+						// rotation may switch the tunnel mid-flight, so quota
+						// attribution must use the block captured at dispatch time.
+						let warpDispatchIp: string | null = null;
 
 						// 1) WARP / explicit HTTP CONNECT proxy lane (JA4 ciphers preserved).
 						// Reactive WARP stays active for the rest of this process after
@@ -627,6 +631,11 @@ export function startProxy(
 								: await warpEngine.ensureStarted();
 							if (ready) {
 								const activeProxy = customProxy || warpEngine.proxyUrl;
+								// A custom CONNECT proxy is a different egress: a wall
+								// there says nothing about the WARP /64.
+								warpDispatchIp = customProxy
+									? null
+									: warpEngine.getStatus().lastIp;
 								const bodyBuf = serializeOpencodeBody(false);
 								const fwd = sanitizeHeaders(
 									req.headers,
@@ -713,6 +722,13 @@ export function startProxy(
 						if (response.status === 429 || response.status === 403) {
 							const text = await response.text().catch(() => "");
 							const kind = classifyUpstreamError(response.status, text);
+							// A quota wall served through the WARP tunnel spends the
+							// /64 this attempt left from: record it BEFORE any
+							// recovery decision, independent of whether the hop
+							// succeeds. A direct-route refusal says nothing about
+							// the block and is not recorded.
+							if (kind === "quota" && via === "warp" && warpDispatchIp)
+								warpEngine.markBurnt(warpDispatchIp);
 
 							// 9router #5583: retry transient free-lane overload 429s in place.
 							if (
@@ -782,13 +798,10 @@ export function startProxy(
 									});
 									const runtimeReady = await ensureWarpBinariesForAutoHop();
 									if (runtimeReady && !reqAbort.signal.aborted) {
-										// Only a quota wall that came through the WARP tunnel
-										// spends that /64: a request that fell back to the
-										// direct route says nothing about the block.
-										const hopRes = await hopAndTrack({
-											force: true,
-											burnCurrent: kind === "quota" && via === "warp",
-										});
+										// The spent /64 was already recorded above from
+										// the dispatch-time egress, so no later hop may
+										// land on it.
+										const hopRes = await hopAndTrack({ force: true });
 										if (
 											hopRes.ok &&
 											!hopRes.samePrefix &&

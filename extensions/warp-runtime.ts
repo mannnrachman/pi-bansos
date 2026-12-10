@@ -113,7 +113,7 @@ export function proactiveHopAllowed(): boolean {
 
 /** Rotate, and keep the proactive budget in step with the new block. */
 export async function hopAndTrack(
-	opts: { force?: boolean; burnCurrent?: boolean } = {},
+	opts: { force?: boolean } = {},
 ): Promise<HopResult> {
 	const res = await warpEngine.hop(opts);
 	// A hop that came back on the same or a spent /64 is not a rotation.
@@ -155,14 +155,27 @@ export function warmProactiveWarp(reason: string): Promise<void> {
 		return Promise.resolve();
 	warpWarmPromise = (async () => {
 		try {
+			// `/bansos warp off` may land during the (possibly minutes-long)
+			// binary install: re-check before starting the tunnel, and again
+			// after startup — an off that landed mid-start must stop the
+			// tunnel instead of re-activating proactive mode.
+			const optedOut = () => !proactiveHopAllowed();
 			if (!warpEngine.hasBinaries()) {
 				log("info", "WARP proactive warm-up: installing binaries", { reason });
 				if (!(await ensureWarpBinariesForAutoHop())) return;
 			}
+			if (optedOut()) return;
 			if (!(await warpEngine.ensureStarted())) {
 				log("warn", "WARP proactive warm-up: tunnel unavailable, staying direct", {
 					reason,
 					error: warpEngine.getStatus().lastError,
+				});
+				return;
+			}
+			if (optedOut()) {
+				await warpEngine.stop();
+				log("info", "WARP proactive warm-up: opted out mid-flight; tunnel stopped", {
+					reason,
 				});
 				return;
 			}

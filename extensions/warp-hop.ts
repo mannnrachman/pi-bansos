@@ -916,19 +916,29 @@ export class WarpHopEngine {
 	}
 
 	async ensureStarted(): Promise<boolean> {
-		if (this.child) return true;
-		// A rotation owns the account/profile files while it runs (it deletes and
-		// re-registers the account, then rewrites the profile). Join it instead of
-		// registering a second account and spawning a second wireproxy.
+		// A rotation in flight has the tunnel torn down mid-hop: wait for it to
+		// settle before deciding whether a start is needed (a rejected hop must
+		// not block startup), then adopt its child if it came up.
 		if (this.hopping) {
 			this.onLog?.("info", "WARP start waiting for the in-flight /64 hop");
-			await this.hopping.then(
-				() => undefined,
-				() => undefined,
-			);
-			if (this.child) return true;
+			await this.hopping.catch(() => undefined);
 		}
+		if (this.child) return true;
 		if (this.starting) return this.starting;
+		// Another pi/omp process sharing this agent dir may already run a
+		// healthy daemon on our port. Adopt it instead of killing and
+		// re-spawning: readiness is defined by a successful trace through the
+		// proxy, not by which process spawned it, so contention self-heals.
+		const adopted = await this.traceFn(this.proxyUrl).catch(() => null);
+		if (adopted) {
+			this.lastIp = adopted.ip;
+			this.lastError = null;
+			this.onLog?.("info", "WARP tunnel adopted from another process", {
+				ip: adopted.ip,
+				proxyUrl: this.proxyUrl,
+			});
+			return true;
+		}
 		this.starting = this.startInternal()
 			.then(() => true)
 			.catch((e: unknown) => {
@@ -958,11 +968,27 @@ export class WarpHopEngine {
 	private persistBurnt(): void {
 		try {
 			fs.mkdirSync(this.dataDir, { recursive: true });
-			fs.writeFileSync(
-				this.burntFile,
-				JSON.stringify(Object.fromEntries(this.burnt)),
-				{ mode: 0o600 },
-			);
+			// Merge marks another pi/omp process may have persisted since this
+			// one loaded: the newest UTC day per prefix wins. The replace is
+			// atomic (unique temp file + rename) so a concurrent reader never
+			// sees a half-written ledger.
+			try {
+				const data: unknown = JSON.parse(fs.readFileSync(this.burntFile, "utf8"));
+				if (data && typeof data === "object" && !Array.isArray(data)) {
+					for (const [k, d] of Object.entries(data as Record<string, unknown>)) {
+						if (typeof d !== "number") continue;
+						const cur = this.burnt.get(k);
+						if (cur === undefined || d > cur) this.burnt.set(k, d);
+					}
+				}
+			} catch {
+				// No readable file yet: write ours as-is.
+			}
+			const tmp = `${this.burntFile}.${process.pid}.tmp`;
+			fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.burnt)), {
+				mode: 0o600,
+			});
+			fs.renameSync(tmp, this.burntFile);
 		} catch (e) {
 			this.onLog?.("warn", "could not persist spent WARP blocks", {
 				error: String(e),
@@ -1023,7 +1049,7 @@ export class WarpHopEngine {
 	 * account, regenerate profile, restart tunnel, and verify a new /64 block.
 	 */
 	async hop(
-		opts: { force?: boolean; cooldownMs?: number; burnCurrent?: boolean } = {},
+		opts: { force?: boolean; cooldownMs?: number } = {},
 	): Promise<HopResult> {
 		if (this.hopping) return this.hopping;
 		// A cold start writes the same account/profile the hop is about to
@@ -1040,7 +1066,7 @@ export class WarpHopEngine {
 	}
 
 	private async hopInternal(
-		opts: { force?: boolean; cooldownMs?: number; burnCurrent?: boolean } = {},
+		opts: { force?: boolean; cooldownMs?: number } = {},
 	): Promise<HopResult> {
 		const cooldownMs = opts.cooldownMs ?? HOP_COOLDOWN_MS;
 		const elapsed = this.now() - this.lastHopAt;
@@ -1054,9 +1080,6 @@ export class WarpHopEngine {
 		this.stopChild();
 
 		const oldIp = this.lastIp;
-		// The reactive path sets burnCurrent when the wall was hit through this
-		// tunnel: that /64 is spent for today, so no later hop may land on it.
-		if (opts.burnCurrent && oldIp) this.markBurnt(oldIp);
 		let last: HopResult = { ok: false, error: "no attempt" };
 
 		for (let attempt = 1; attempt <= 3; attempt++) {

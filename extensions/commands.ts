@@ -270,7 +270,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 				const warpOn = Boolean(relayState.warp?.enabled || isWarpAutoActivated());
 				const warpMode =
 					isWarpAutoActivated() && !relayState.warp?.enabled ? "ON (auto)" : "ON";
-				const warpLine = `WARP ${warpOn ? warpMode : "OFF"} | running=${ws.running}${ws.lastIp ? ` (${ws.lastIp})` : ""} | hops=${ws.hops} | proactive=${proactivePolicy.summary()} | hits=${getWarpHits()} | binaries=${ws.installed ? "installed" : "missing (/bansos warp setup)"}`;
+				const warpLine = `WARP ${warpOn ? warpMode : "OFF"} | running=${ws.running}${ws.lastIp ? ` (${ws.lastIp})` : ""} | hops=${ws.hops} | proactive=${proactivePolicy.getSettings().enabled && relayState.warp?.proactive !== false ? proactivePolicy.summary() : "OFF"} | hits=${getWarpHits()} | binaries=${ws.installed ? "installed" : "missing (/bansos warp setup)"}`;
 				ctx.ui.notify(
 					[
 						`Relay ${relayState.enabled ? `ON → ${relayState.url}` : "OFF (direct)"} | hits=${getRelayHits()} | saved=${relayState.relays.length}`,
@@ -285,7 +285,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 				);
 			} else if (sub === "warp") {
 				const action = (parts[1] || "").toLowerCase();
-				const runWarpAction = async (act: string) => {
+				const runWarpAction = async (act: string, choice?: string) => {
 					if (act === "setup") {
 						renderStatus(ctx.ui, "installing WARP…");
 						try {
@@ -363,12 +363,12 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 							ctx.ui.notify("WARP OFF (auto-hop disabled)", "info");
 						}
 					} else if (act === "proactive") {
-						const choice = (parts[2] || "").toLowerCase();
+						const picked = (choice ?? parts[2] ?? "").toLowerCase();
 						const current =
 							proactivePolicy.getSettings().enabled &&
 							relayState.warp?.proactive !== false;
 						const next =
-							choice === "on" ? true : choice === "off" ? false : !current;
+							picked === "on" ? true : picked === "off" ? false : !current;
 						if (
 							commit((s) => {
 								s.warp = {
@@ -432,10 +432,11 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 						await runWarpAction("setup");
 					else if (pick === "Toggle proactive /64 rotation")
 						await runWarpAction(
+							"proactive",
 							proactivePolicy.getSettings().enabled &&
 								relayState.warp?.proactive !== false
-								? "proactive off"
-								: "proactive on",
+								? "off"
+								: "on",
 						);
 					else if (pick === "Show WARP status") await runWarpAction("status");
 				}
