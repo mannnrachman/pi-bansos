@@ -1,20 +1,9 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 import { test } from "node:test";
-import { transpileTs } from "./_transpile.ts";
+import { pipeUpstreamStream } from "../extensions/stream.ts";
 
-// Exercise the actual helper without loading the extension's Pi dependencies.
-const source = readFileSync(new URL("../extensions/index.ts", import.meta.url), "utf8");
-const start = source.indexOf("function pipeUpstreamStream(");
-const end = source.indexOf("// ── Start local proxy", start);
-assert.ok(start >= 0 && end > start);
-const compiled = transpileTs(source.slice(start, end));
-const pipe = new Function("StringDecoder", "log", `${compiled}; return pipeUpstreamStream;`)(
-  StringDecoder, () => {},
-);
+const pipe = pipeUpstreamStream;
 
 async function collect(chunks: Buffer[], aliases?: Record<string, string>): Promise<string> {
   const output: Buffer[] = [];
@@ -25,7 +14,7 @@ async function collect(chunks: Buffer[], aliases?: Record<string, string>): Prom
     response.on("finish", resolve);
     response.on("error", reject);
   });
-  pipe(Readable.from(chunks), response, new EventEmitter(), aliases);
+  pipe(Readable.from(chunks), response, aliases);
   await done;
   return Buffer.concat(output).toString("utf8");
 }

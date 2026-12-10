@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { test } from "node:test";
 import { transpileTs } from "./_transpile.ts";
 
@@ -8,7 +9,7 @@ const req = createRequire(import.meta.url);
 
 // Exercise the real v3 wire helpers (headers + session isolation + 5 fingerprint gates)
 // without loading the extension. Slice boundaries ride on stable marker comments.
-const source = readFileSync(new URL("../extensions/index.ts", import.meta.url), "utf8");
+const source = readFileSync(new URL("../extensions/wire.ts", import.meta.url), "utf8");
 
 // ── Headers & Session Isolation: v3 wire (9router #5381 + #5725) ────────────
 const uaStart = source.indexOf("// OpenCode Zen free-tier client fingerprint.");
@@ -16,8 +17,17 @@ const headersEnd = source.indexOf("function toolNameOf(");
 assert.ok(uaStart >= 0 && headersEnd > uaStart);
 const headerHelpers = transpileTs(`
 const randomBytes = (n) => require("node:crypto").randomBytes(n);
-${source.slice(uaStart, headersEnd)}
+${source.slice(uaStart, headersEnd).replace(/^export /gm, "")}
 `);
+function makeHeaderHelpers(fsStub: { readFileSync: () => string }) {
+  return new Function(
+    "require",
+    "path",
+    "fs",
+    "agentStateDir",
+    `${headerHelpers}; return { getOpenCodeUA, opencodeHeaders, clientSessionKey, currentOpenCodeSession, burnOpenCodeSession, OPENCODE_UA_FALLBACK, OPENCODE_SESSION_RE };`,
+  )(req, path, fsStub, () => "/nonexistent");
+}
 const {
   getOpenCodeUA,
   opencodeHeaders,
@@ -26,21 +36,32 @@ const {
   burnOpenCodeSession,
   OPENCODE_UA_FALLBACK,
   OPENCODE_SESSION_RE,
-} = new Function(
-  "require",
-  `${headerHelpers}; return { getOpenCodeUA, opencodeHeaders, clientSessionKey, currentOpenCodeSession, burnOpenCodeSession, OPENCODE_UA_FALLBACK, OPENCODE_SESSION_RE };`,
-)(req);
+} = makeHeaderHelpers({
+  readFileSync: () => {
+    throw new Error("no cache");
+  },
+});
 
-test("v3 wire: UA is a dev-wire stamp, overridable via env", () => {
+test("v3 wire: UA is a dev-wire stamp, overridable via env or the disk cache", () => {
   delete process.env.BANSOS_OPENCODE_UA;
   assert.equal(getOpenCodeUA(), OPENCODE_UA_FALLBACK);
   assert.match(OPENCODE_UA_FALLBACK, /^opencode\/dev\/[\w.-]+\/opencode$/);
   process.env.BANSOS_OPENCODE_UA = "opencode/dev/0.0.0-dev-test/opencode";
   assert.equal(getOpenCodeUA(), "opencode/dev/0.0.0-dev-test/opencode");
-  // Bare values are wrapped into the dev-wire shape.
+  // A bare version becomes the dev-wire stamp for that build.
   process.env.BANSOS_OPENCODE_UA = "1.19.0";
-  assert.equal(getOpenCodeUA(), "opencode/1.19.0");
+  assert.equal(getOpenCodeUA(), "opencode/dev/1.19.0/opencode");
+  // A deliberate custom UA passes through untouched.
+  process.env.BANSOS_OPENCODE_UA = "MyClient/1.0";
+  assert.equal(getOpenCodeUA(), "MyClient/1.0");
   delete process.env.BANSOS_OPENCODE_UA;
+
+  // Offline: the last resolved stamp is read back from disk.
+  const cached = makeHeaderHelpers({
+    readFileSync: () =>
+      JSON.stringify({ ua: "opencode/dev/0.0.0-dev-cache/opencode" }),
+  });
+  assert.equal(cached.getOpenCodeUA(), "opencode/dev/0.0.0-dev-cache/opencode");
 });
 
 test("v3 wire: all four session headers + per-request id + client id (prompt_cache_key in body, not headers)", () => {
@@ -56,8 +77,9 @@ test("v3 wire: all four session headers + per-request id + client id (prompt_cac
   // Two calls mint distinct request ids on the same session.
   assert.notEqual(opencodeHeaders()["x-opencode-request"], h["x-opencode-request"]);
   // BoringSSL JA4 cipher list is wired onto direct https.request calls.
-  assert.ok(source.includes("ciphers: OPENCODE_CIPHER_LIST"));
-  assert.ok(source.includes("TLS_AES_128_GCM_SHA256"));
+  const core = readFileSync(new URL("../extensions/core.ts", import.meta.url), "utf8");
+  assert.ok(core.includes("ciphers: OPENCODE_CIPHER_LIST"));
+  assert.ok(core.includes("TLS_AES_128_GCM_SHA256"));
   assert.ok(source.includes("body.prompt_cache_key = currentOpenCodeSession()"));
 });
 
@@ -90,7 +112,7 @@ const OPENCODE_EXACT_TOOLS = [
   { type: "function", function: { name: "read", description: "read", parameters: { type: "object", properties: {} } } },
   { type: "function", function: { name: "shell", description: "shell", parameters: { type: "object", properties: {} } } },
 ];
-${source.slice(toolsStart, toolsEnd)}
+${source.slice(toolsStart, toolsEnd).replace(/^export /gm, "")}
 `);
 const { ensureChatFingerprintTools, ensureResponsesFingerprintTools } = new Function(
   `${toolHelpers}; return { ensureChatFingerprintTools, ensureResponsesFingerprintTools };`,

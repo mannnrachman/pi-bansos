@@ -4,10 +4,13 @@
 
 export const DEFAULT_KILO_FALLBACK_MODEL = "kilo-auto/free";
 
-/** Rebuild the caller's original request for Kilo's chat-completions API. */
+/** Rebuild the caller's original request for Kilo's chat-completions API.
+ *  `maxTokens` clamps an inherited output cap to the fallback model's own
+ *  limit — the caller's model may allow far more than the router accepts. */
 export function buildKiloFallbackBody(
 	rawBody: Buffer | string,
 	fallbackModel: string,
+	maxTokens?: number,
 ): Record<string, unknown> | null {
 	let parsed: unknown;
 	try {
@@ -23,6 +26,12 @@ export function buildKiloFallbackBody(
 	// OpenCode-only bookkeeping must never reach Kilo.
 	delete body.prompt_cache_key;
 	delete body.__bansosToolAliases;
+	if (maxTokens && maxTokens > 0) {
+		for (const key of ["max_tokens", "max_completion_tokens"]) {
+			const value = body[key];
+			if (typeof value === "number" && value > maxTokens) body[key] = maxTokens;
+		}
+	}
 	return body;
 }
 

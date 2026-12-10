@@ -1,22 +1,17 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { transpileTs } from "./_transpile.ts";
+import {
+	KILO_MODEL_IDS,
+	KILO_MODELS,
+	KNOWN_MODELS,
+	modelsFromCache,
+} from "../extensions/models.ts";
 
-// Load the real definitions and cache filter without starting a proxy or network calls.
-const source = readFileSync(new URL("../extensions/index.ts", import.meta.url), "utf8");
-const definitions = source.slice(source.indexOf("const KNOWN_MODELS:"), source.indexOf("// ── Whitelists"));
-const filter = source.slice(source.indexOf("function modelsFromCache("), source.indexOf("// Each upstream publishes"));
-const compiled = transpileTs(`${definitions}\n${filter}`);
-const { KNOWN_MODELS, KILO_MODELS, KILO_MODEL_IDS, modelsFromCache } = new Function(
-  `${compiled}; return { KNOWN_MODELS, KILO_MODELS, KILO_MODEL_IDS, modelsFromCache };`,
-)();
-
-// 2026-11-21 sweep: the live free catalogs (keyless chat-verified where the
+// 2026-12-10 sweep: the live free catalogs (keyless chat-verified where the
 // gateway allows probing; OpenCode ids cross-checked against zen /zen/v1/models
 // cost=0 entries).
-const opencode = ["beam-free", "hy4-flash-free", "iceman-free", "flint-40b-free", "mimo-v2.6-flash-free", "nemotron-3.5-lightning-free", "big-pickle", "deepseek-v4.1-flash-free", "seaglass-alpha-free", "nemotron-3.5-super-vl-free"];
-const kilo = ["kilo-auto/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "openrouter/free", "nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3.5-super-vl:free", "reflection/beam-free", "baidu/ernie-5.5-flash-preview:free", "stealth/glyph-cluster", "liquid/lfm-3-1.7b:free", "particle-ai/particle-1:free", "recursive/flint-v1.0:free"];
+const opencode = ["big-pickle", "deepseek-v4.1-flash-free", "flint-v1.1-free", "hy4-flash-free", "iceman-free", "mimo-v2.6-flash-free", "muse-ember-1.1-free", "nemotron-3.5-lightning-free", "nemotron-3.5-super-vl-free", "seaglass-alpha-free", "subq-savant-1.4-free"];
+const kilo = ["kilo-auto/free", "liquid/lfm-3-1.7b:free", "meta/muse-ember-1.1:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free", "particle-ai/particle-1:free", "recursive/flint-v1.1:free", "reflection/beam-contributor", "stealth/glyph-cluster"];
 test("live catalog ids all register and route to the right upstream", () => {
   const models = modelsFromCache({ fetchedAt: 1, opencode, kilo });
   for (const id of opencode) {
@@ -29,13 +24,15 @@ test("live catalog ids all register and route to the right upstream", () => {
     assert.equal(models.find((model: { id: string }) => model.id === id)?.source, "kilo");
     assert.equal(KILO_MODEL_IDS.has(id), true);
   }
-  assert.equal(new Set([...KNOWN_MODELS, ...KILO_MODELS].map((model: { id: string }) => model.id)).size, 22);
+  assert.equal(new Set([...KNOWN_MODELS, ...KILO_MODELS].map((model: { id: string }) => model.id)).size, 23);
   const swapped = modelsFromCache({ fetchedAt: 1, opencode: kilo, kilo: opencode });
   assert.equal(swapped.length, 1); // Only the existing pinned openrouter/free survives.
 });
 
-test("2026-11-30 sweep: dead models are dropped from the curated lists", () => {
+test("dead models from every sweep are dropped from the curated lists", () => {
   const gone = [
+    "beam-free", "flint-40b-free", // 2026-12-10: gone from zen /zen/v1/models
+    "reflection/beam-free", "baidu/ernie-5.5-flash-preview:free", "recursive/flint-v1.0:free", // 2026-12-10: gone from kilo gateway
     "longcat-2.5-free", "tidepool-alpha-free", // 2026-11-30: gone from zen /zen/v1/models
     "inclusionai/ling-3.2-flash:free", // 2026-11-30: gone from kilo gateway (404)
     "crouton-alpha-free", "glm-5.3-flash-free", "inkling-2-small-free", // 2026-11-21: gone from zen /zen/v1/models
@@ -60,10 +57,17 @@ test("2026-11-30 sweep: dead models are dropped from the curated lists", () => {
   }
 });
 
-test("paid stealth variants and unregistered catalog entries stay excluded", () => {
-  for (const id of ["stealth/claude-opus-4.8", "stealth/claude-sonnet-4.6", "stealth/qwen3.6-plus", "muse-wonder-1.0", "jev-1.13-free", "test"]) {
+test("paid and unadmitted catalog entries stay excluded", () => {
+  for (const id of [
+    "stealth/claude-opus-4.8", "stealth/claude-sonnet-4.6", "stealth/qwen3.6-plus",
+    "muse-wonder-1.0", "jev-1.13-free", "test",
+    "google/gemma-4-31b-it:free", // cataloged free, provider 429 on every 2026-12-10 probe
+    "scaledown/toolcall:free", // tool-call-only: rejects a request without tools
+  ]) {
     assert.equal(KILO_MODELS.some((m: { id: string }) => m.id === id), false);
   }
-  // beam-free is OpenCode-only; its bare Kilo-style id must not exist there.
-  assert.equal(KILO_MODEL_IDS.has("beam-free"), false);
+  // OpenCode-only ids must not exist in the Kilo list (routing is per id).
+  for (const id of ["seaglass-alpha-free", "big-pickle"]) {
+    assert.equal(KILO_MODEL_IDS.has(id), false);
+  }
 });

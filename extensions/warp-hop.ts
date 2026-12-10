@@ -917,6 +917,17 @@ export class WarpHopEngine {
 
 	async ensureStarted(): Promise<boolean> {
 		if (this.child) return true;
+		// A rotation owns the account/profile files while it runs (it deletes and
+		// re-registers the account, then rewrites the profile). Join it instead of
+		// registering a second account and spawning a second wireproxy.
+		if (this.hopping) {
+			this.onLog?.("info", "WARP start waiting for the in-flight /64 hop");
+			await this.hopping.then(
+				() => undefined,
+				() => undefined,
+			);
+			if (this.child) return true;
+		}
 		if (this.starting) return this.starting;
 		this.starting = this.startInternal()
 			.then(() => true)
@@ -1014,6 +1025,13 @@ export class WarpHopEngine {
 	async hop(
 		opts: { force?: boolean; cooldownMs?: number; burnCurrent?: boolean } = {},
 	): Promise<HopResult> {
+		if (this.hopping) return this.hopping;
+		// A cold start writes the same account/profile the hop is about to
+		// replace; let it settle so the two never interleave.
+		if (this.starting) await this.starting.then(
+			() => undefined,
+			() => undefined,
+		);
 		if (this.hopping) return this.hopping;
 		this.hopping = this.hopInternal(opts).finally(() => {
 			this.hopping = null;

@@ -66,3 +66,27 @@ test("Kilo fallback rewrites the model in SSE data lines only", () => {
 	assert.equal(rewriteModelInSseLine("data: [DONE]", "m"), "data: [DONE]");
 	assert.equal(rewriteModelInSseLine("event: message", "m"), "event: message");
 });
+
+test("Kilo fallback clamps an inherited output cap to the fallback model", () => {
+	const body = buildKiloFallbackBody(
+		JSON.stringify({
+			model: "deepseek-v4.1-flash-free",
+			max_tokens: 200_000,
+			max_completion_tokens: 100_000,
+		}),
+		"kilo-auto/free",
+		32_768,
+	);
+	assert.equal(body?.max_tokens, 32_768);
+	assert.equal(body?.max_completion_tokens, 32_768);
+	// A cap already inside the limit is left alone.
+	const small = buildKiloFallbackBody(
+		JSON.stringify({ max_tokens: 100 }),
+		"kilo-auto/free",
+		32_768,
+	);
+	assert.equal(small?.max_tokens, 100);
+	// No cap stays absent.
+	const none = buildKiloFallbackBody(JSON.stringify({}), "kilo-auto/free", 32_768);
+	assert.equal(none && "max_tokens" in none, false);
+});
