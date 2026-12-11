@@ -181,8 +181,9 @@ export const responseVia = new WeakMap<Response, string>();
 type RelayHealth = { consecutiveFailures: number; cooldownUntil: number };
 const relayHealth = new Map<string, RelayHealth>();
 // A relay that does not even return headers within this window is dead for
-// this attempt; the body phase after headers is not bounded by it.
-export const RELAY_CONNECT_TIMEOUT_MS = 20_000;
+// this attempt; the body phase after headers is not bounded by it (only the
+// caller's signal applies there).
+export const RELAY_HEADER_TIMEOUT_MS = 60_000;
 function markRelaySuccess(url: string): void {
 	relayHealth.delete(url);
 }
@@ -270,6 +271,7 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 			headers: flat,
 		},
 		(res) => {
+			clearTimeout(headerTimer);
 			const status = res.statusCode ?? 502;
 			if (BANSOS_DEBUG) {
 				try {
@@ -304,7 +306,11 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 			resolve(new Response(Readable.toWeb(res), { status, headers: resHeaders }));
 		},
 	);
-	req.on("error", reject);
+	const headerTimer = setTimeout(() => {
+		req.destroy(new Error(`relay header timeout after ${RELAY_HEADER_TIMEOUT_MS}ms`));
+	}, RELAY_HEADER_TIMEOUT_MS);
+	headerTimer.unref?.();
+	req.on("error", (e) => { clearTimeout(headerTimer); reject(e); });
 	const sig = opts.signal as AbortSignal | undefined;
 	if (sig) {
 		if (sig.aborted) req.destroy(new Error("aborted"));
@@ -323,34 +329,28 @@ export async function relayFetch(
 ): Promise<Response> {
 	const isOpencode = url.startsWith(UPSTREAM_OPENCODE);
 	const state = getRelayState();
+	const directOpts = (): RequestInit => ({
+		...opts,
+		signal: opts.signal
+			? AbortSignal.any([opts.signal, AbortSignal.timeout(300_000)])
+			: AbortSignal.timeout(300_000),
+	});
 	if (!state.enabled)
 		return isOpencode
-			? transport.opencodeFetch(url, opts)
-			: transport.fetch(url, opts);
+			? transport.opencodeFetch(url, directOpts())
+			: transport.fetch(url, directOpts());
 	const candidates = orderedRelayCandidates();
 	if (candidates.length === 0)
 		return isOpencode
-			? transport.opencodeFetch(url, opts)
-			: transport.fetch(url, opts);
+			? transport.opencodeFetch(url, directOpts())
+			: transport.fetch(url, directOpts());
+	// Per-attempt header deadline lives inside relayHttpsFetch (disarmed at
+	// headers), so attempts use the caller's signal as-is: client disconnect
+	// only, never a whole-request timeout that would kill a long generation
+	// mid-body. Direct fallbacks re-add the 300s bound via directOpts().
 	const u = new URL(url);
-	// Catalog/health GETs are replay-safe; an inference POST may already have
-	// been delivered when a timeout fires, so those run without the connect
-	// deadline (the caller's own 300 s signal still applies).
-	const replaySafe = (opts.method ?? "GET").toUpperCase() !== "POST";
 	let lastError: unknown = null;
 	for (const relay of candidates) {
-		const connectAbort = replaySafe ? new AbortController() : null;
-		const timer = connectAbort
-			? setTimeout(
-					() => connectAbort.abort(new Error(`relay ${relay} connect timeout`)),
-					RELAY_CONNECT_TIMEOUT_MS,
-				)
-			: undefined;
-		const signal = opts.signal
-			? connectAbort
-				? AbortSignal.any([opts.signal, connectAbort.signal])
-				: opts.signal
-			: connectAbort?.signal;
 		try {
 			noteRelayHit();
 			const sendViaRelay = async (auth?: string): Promise<Response> => {
@@ -358,7 +358,7 @@ export async function relayFetch(
 				headers.set("x-relay-target", `${u.protocol}//${u.host}`);
 				headers.set("x-relay-path", `${u.pathname}${u.search}`);
 				if (auth) headers.set("x-relay-auth", auth);
-				const r = await relayHttpsFetch(relay, { ...opts, headers, signal });
+				const r = await relayHttpsFetch(relay, { ...opts, headers });
 				responseVia.set(r, relay);
 				return r;
 			};
@@ -407,14 +407,11 @@ export async function relayFetch(
 			await res.arrayBuffer().catch(() => undefined);
 			lastError = new Error(`relay ${relay} → HTTP ${res.status}`);
 		} catch (e) {
-			clearTimeout(timer);
 			// A client disconnect must stop the roll, not replay it on every
 			// remaining relay with an already-aborted signal.
 			if (opts.signal?.aborted) throw e;
 			markRelayFailure(relay);
 			lastError = e;
-		} finally {
-			clearTimeout(timer);
 		}
 	}
 	if (opts.signal?.aborted) {
@@ -425,8 +422,8 @@ export async function relayFetch(
 		error: String(lastError),
 	});
 	return isOpencode
-		? transport.opencodeFetch(url, opts)
-		: transport.fetch(url, opts);
+		? transport.opencodeFetch(url, directOpts())
+		: transport.fetch(url, directOpts());
 }
 
 // ── Deploy a fresh Vercel relay ──────────────────────────────────────────────

@@ -377,10 +377,7 @@ export function startProxy(
 					rawFallbackBody,
 					model,
 					clientIP,
-					AbortSignal.any([
-						reqAbort.signal,
-						AbortSignal.timeout(300_000),
-					]),
+					reqAbort.signal,
 					transport,
 				);
 				if (fb.ok) {
@@ -497,10 +494,7 @@ export function startProxy(
 								"Content-Type": "application/json",
 							},
 							body: JSON.stringify(parsedBody),
-							signal: AbortSignal.any([
-								reqAbort.signal,
-								AbortSignal.timeout(300_000),
-							]),
+							signal: reqAbort.signal,
 						},
 						transport,
 					);
@@ -702,7 +696,7 @@ export function startProxy(
 										method: req.method || "POST",
 										headers: relayHeaders,
 										body: bodyBuf.length ? bodyBuf : undefined,
-										signal,
+										signal: reqAbort.signal,
 									},
 									transport,
 								);
