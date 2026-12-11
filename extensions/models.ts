@@ -236,7 +236,7 @@ let aliveCatalog: RegisteredModel[] = [];
 // back to direct only when every relay failed. The response body is consumed
 // ── Health Check (OpenCode/Kilo catalogs; no per-model inference) ──
 const MODELS_CACHE_FILE = path.join(agentStateDir(), "bansos-models.json");
-export type CatalogCache = { fetchedAt: number; opencode?: string[]; kilo?: string[] };
+export type CatalogCache = { fetchedAt: number; opencodeAt?: number; kiloAt?: number; opencode?: string[]; kilo?: string[] };
 export function loadCatalogCache(): CatalogCache {
 	try {
 		const data: unknown = JSON.parse(fs.readFileSync(MODELS_CACHE_FILE, "utf8"));
@@ -246,6 +246,8 @@ export function loadCatalogCache(): CatalogCache {
 			Array.isArray(value) && value.every((id) => typeof id === "string");
 		return {
 			fetchedAt: typeof raw.fetchedAt === "number" ? raw.fetchedAt : 0,
+			...(typeof raw.opencodeAt === "number" ? { opencodeAt: raw.opencodeAt } : {}),
+			...(typeof raw.kiloAt === "number" ? { kiloAt: raw.kiloAt } : {}),
 			...(valid(raw.opencode) ? { opencode: raw.opencode } : {}),
 			...(valid(raw.kilo) ? { kilo: raw.kilo } : {}),
 		};
@@ -267,15 +269,39 @@ export function saveCatalogCache(next: CatalogCache): void {
 		log("warn", "model cache save failed", { error: String(error) });
 	}
 }
-export async function refreshCatalogCache(): Promise<CatalogCache> {
-	// A failed source keeps its own last-known catalog, not an empty list.
-	const [opencode, kilo] = await Promise.all([opencodeCatalog(), kiloCatalog()]);
-	const prior = loadCatalogCache();
-	const next: CatalogCache = {
-		fetchedAt: opencode || kilo ? Date.now() : prior.fetchedAt,
+export function mergeCatalogCache(
+	prior: CatalogCache,
+	opencode: Set<string> | null,
+	kilo: Set<string> | null,
+	now: number,
+): CatalogCache {
+	// Per-source stamps: a source that failed keeps its prior instant (seeded
+	// from the legacy global fetchedAt when per-source fields are absent).
+	const opencodeAt = opencode ? now : (prior.opencodeAt ?? prior.fetchedAt);
+	const kiloAt = kilo ? now : (prior.kiloAt ?? prior.fetchedAt);
+	return {
+		fetchedAt: opencode || kilo ? now : prior.fetchedAt,
+		...(opencodeAt ? { opencodeAt } : {}),
+		...(kiloAt ? { kiloAt } : {}),
 		...(opencode ? { opencode: [...opencode] } : prior.opencode ? { opencode: prior.opencode } : {}),
 		...(kilo ? { kilo: [...kilo] } : prior.kilo ? { kilo: prior.kilo } : {}),
 	};
+}
+
+let catalogRefreshInFlight: Promise<CatalogCache> | null = null;
+export async function refreshCatalogCache(): Promise<CatalogCache> {
+	// Serialize refreshes: concurrent callers (startup, /bansos catalog,
+	// periodic) share one fetch round instead of racing writes.
+	if (catalogRefreshInFlight) return catalogRefreshInFlight;
+	catalogRefreshInFlight = doRefreshCatalogCache().finally(() => {
+		catalogRefreshInFlight = null;
+	});
+	return catalogRefreshInFlight;
+}
+async function doRefreshCatalogCache(): Promise<CatalogCache> {
+	// A failed source keeps its own last-known catalog, not an empty list.
+	const [opencode, kilo] = await Promise.all([opencodeCatalog(), kiloCatalog()]);
+	const next = mergeCatalogCache(loadCatalogCache(), opencode, kilo, Date.now());
 	if (opencode || kilo) saveCatalogCache(next);
 	return next;
 }

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	KILO_MODEL_IDS,
-	KILO_MODELS,
-	KNOWN_MODELS,
-	modelsFromCache,
+  KILO_MODEL_IDS,
+  KILO_MODELS,
+  KNOWN_MODELS,
+  mergeCatalogCache,
+  modelsFromCache,
 } from "../extensions/models.ts";
 
 // 2026-12-10 sweep: the live free catalogs (keyless chat-verified where the
@@ -70,4 +71,24 @@ test("paid and unadmitted catalog entries stay excluded", () => {
   for (const id of ["seaglass-alpha-free", "big-pickle"]) {
     assert.equal(KILO_MODEL_IDS.has(id), false);
   }
+});
+
+test("catalog merge keeps per-source timestamps and retains failed sources", () => {
+  const prior = { fetchedAt: 100, opencode: ["a"], kilo: ["b"] };
+  const merged = mergeCatalogCache(prior, new Set(["c"]), null, 200);
+  assert.equal(merged.fetchedAt, 200);
+  assert.equal(merged.opencodeAt, 200);
+  assert.equal(merged.kiloAt, 100); // seeded from legacy fetchedAt
+  assert.deepEqual(merged.opencode, ["c"]);
+  assert.deepEqual(merged.kilo, ["b"]); // failed source retained
+
+  const failed = mergeCatalogCache(prior, null, null, 300);
+  assert.equal(failed.fetchedAt, 100);
+  assert.deepEqual(failed.opencode, ["a"]);
+  assert.deepEqual(failed.kilo, ["b"]);
+
+  const fresh = mergeCatalogCache({ fetchedAt: 0 }, new Set(["x"]), null, 50);
+  assert.equal(fresh.opencodeAt, 50);
+  assert.equal(fresh.kiloAt, undefined);
+  assert.equal(fresh.kilo, undefined);
 });
