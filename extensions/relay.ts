@@ -187,7 +187,7 @@ export const RELAY_HEADER_TIMEOUT_MS = 60_000;
 function markRelaySuccess(url: string): void {
 	relayHealth.delete(url);
 }
-function markRelayFailure(url: string, status?: number): void {
+function markRelayFailure(url: string, status?: number, rid?: string): void {
 	const prev = relayHealth.get(url) ?? { consecutiveFailures: 0, cooldownUntil: 0 };
 	const consecutive = prev.consecutiveFailures + 1;
 	// 429 = quota hit: give it a real rest (90s base). 403 = egress IP flagged
@@ -200,7 +200,7 @@ function markRelayFailure(url: string, status?: number): void {
 		consecutiveFailures: consecutive,
 		cooldownUntil: Date.now() + cooldownMs,
 	});
-	log("warn", "relay cooling down", { url, status: status ?? 0, cooldownMs });
+	log("warn", "relay cooling down", { url, status: status ?? 0, cooldownMs, ...(rid ? { rid } : {}) });
 }
 function relayHealthy(url: string): boolean {
 	const h = relayHealth.get(url);
@@ -281,6 +281,7 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 							ts: new Date().toISOString(),
 							host: u.host,
 							status,
+							rid: flat["x-request-id"],
 							authSha: flat["x-relay-auth"]
 								? createHash("sha256").update(flat["x-relay-auth"]).digest("hex").slice(0, 12)
 								: "-",
@@ -349,14 +350,16 @@ export async function relayFetch(
 	// only, never a whole-request timeout that would kill a long generation
 	// mid-body. Direct fallbacks re-add the 300s bound via directOpts().
 	const u = new URL(url);
+	const rid = randomBytes(8).toString("hex");
 	let lastError: unknown = null;
-	for (const relay of candidates) {
+	for (const [attempt, relay] of candidates.entries()) {
 		try {
 			noteRelayHit();
 			const sendViaRelay = async (auth?: string): Promise<Response> => {
 				const headers = new Headers(opts.headers);
 				headers.set("x-relay-target", `${u.protocol}//${u.host}`);
 				headers.set("x-relay-path", `${u.pathname}${u.search}`);
+				headers.set("x-request-id", rid);
 				if (auth) headers.set("x-relay-auth", auth);
 				const r = await relayHttpsFetch(relay, { ...opts, headers });
 				responseVia.set(r, relay);
@@ -381,9 +384,9 @@ export async function relayFetch(
 				if (worker401) {
 					// Still rejected with the on-disk secret: bad/stale relay.
 					// Cool it down and roll/fall back like other relay faults.
-					markRelayFailure(relay, res.status);
+					markRelayFailure(relay, res.status, rid);
 					await res.arrayBuffer().catch(() => undefined);
-					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth)`);
+					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth, attempt ${attempt + 1}, rid ${rid})`);
 					continue;
 				}
 			}
@@ -402,15 +405,15 @@ export async function relayFetch(
 			}
 			// 429/408/403/5xx: this egress IP is limited/flagged or the relay
 			// is unhealthy — cool it down and roll to the next candidate.
-			markRelayFailure(relay, res.status);
+			markRelayFailure(relay, res.status, rid);
 			// Drain the error body so the socket is released before retrying.
 			await res.arrayBuffer().catch(() => undefined);
-			lastError = new Error(`relay ${relay} → HTTP ${res.status}`);
+			lastError = new Error(`relay ${relay} → HTTP ${res.status} (attempt ${attempt + 1}, rid ${rid})`);
 		} catch (e) {
 			// A client disconnect must stop the roll, not replay it on every
 			// remaining relay with an already-aborted signal.
 			if (opts.signal?.aborted) throw e;
-			markRelayFailure(relay);
+			markRelayFailure(relay, undefined, rid);
 			lastError = e;
 		}
 	}
@@ -419,6 +422,7 @@ export async function relayFetch(
 	}
 	log("warn", "all relays failed, falling back to direct", {
 		url,
+		rid,
 		error: String(lastError),
 	});
 	return isOpencode
