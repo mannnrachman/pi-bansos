@@ -6,6 +6,17 @@ import type http from "node:http";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { log } from "./core.ts";
+// Byte-silence watchdog: a wedged upstream leg (headers sent, body never
+// arrives) is cut after this long without a single chunk; slow-but-alive
+// generations re-arm it on every chunk and are never killed by a total bound.
+let stallCutMs = ((): number => {
+	const v = Number(process.env.BANSOS_STALL_CUT_MS);
+	return Number.isFinite(v) && v > 0 ? v : 120_000;
+})();
+
+export function _setStallCutMsForTest(ms: number): void {
+	stallCutMs = ms;
+}
 
 export function pipeUpstreamStream(
 	nodeStream: Readable,
@@ -26,6 +37,23 @@ export function pipeUpstreamStream(
 			);
 		} catch {}
 	});
+	let stallTimer: NodeJS.Timeout | undefined;
+	const armStallTimer = (): void => {
+		clearTimeout(stallTimer);
+		stallTimer = setTimeout(() => {
+			log("error", "upstream stream stalled; aborting", { stallMs: stallCutMs });
+			nodeStream.destroy(new Error(`upstream stall: no bytes for ${stallCutMs}ms`));
+		}, stallCutMs);
+		stallTimer.unref?.();
+	};
+	const clearStallTimer = (): void => {
+		if (stallTimer) clearTimeout(stallTimer);
+		stallTimer = undefined;
+	};
+	armStallTimer();
+	nodeStream.on("data", armStallTimer);
+	nodeStream.once("close", clearStallTimer);
+	res.once("close", clearStallTimer);
 	const restorer = buildAliasRestorer(aliases);
 	const transform =
 		restorer && rewriteLine
