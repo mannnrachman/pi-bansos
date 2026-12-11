@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { test } from "node:test";
 import { pipeUpstreamStream, _setStallCutMsForTest } from "../extensions/stream.ts";
-import { readResponseTextBounded } from "../extensions/relay.ts";
+import { discardRejectedBody, readResponseTextBounded } from "../extensions/relay.ts";
 
 const pipe = pipeUpstreamStream;
 
@@ -195,4 +195,20 @@ test("bounded reader rejects (not partial-returns) when the caller signal aborts
 		/client gone/,
 	);
 	assert.equal(cancelled, true);
+});
+
+test("discardRejectedBody cancels a wedged discarded body promptly instead of reading it", async () => {
+	let cancelled = false;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("partial"));
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	const started = Date.now();
+	await discardRejectedBody(new Response(body));
+	assert.equal(cancelled, true);
+	assert.ok(Date.now() - started < 1_000);
 });

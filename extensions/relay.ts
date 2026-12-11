@@ -291,13 +291,28 @@ function rejectedReadSignal(signal?: AbortSignal, ms = 2_000): AbortSignal {
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-/** Drain-or-cancel a rejected relay response body under a hard deadline so
- *  an unfinished body cannot block failover to the next candidate. */
-async function discardRejectedBody(res: Response, signal?: AbortSignal): Promise<void> {
-	await readResponseTextBounded(res, {
-		stallMs: 2_000,
-		signal: rejectedReadSignal(signal),
-	}).catch(() => undefined);
+/** Cancel a discarded relay response body outright (never read/buffer it):
+ *  an unfinished or trickling body cannot block failover, and the socket is
+ *  released by destroying the stream. The cancel itself is raced against a
+ *  short timeout so a stuck cancel cannot block either. */
+export async function discardRejectedBody(res: Response, signal?: AbortSignal): Promise<void> {
+	const body = res.body;
+	if (!body) return;
+	const reason = signal?.aborted
+		? signal.reason
+		: new Error("discarding rejected relay response");
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		await Promise.race([
+			body.cancel(reason).catch(() => undefined),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, 2_000);
+				timer.unref?.();
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
 }
 
 /** True for the worker's bare auth reject `{"error":"unauthorized"}` — the
@@ -313,7 +328,11 @@ async function isWorkerUnauthorized(res: Response, signal?: AbortSignal): Promis
 			signal: rejectedReadSignal(signal),
 		});
 		return (JSON.parse(text) as { error?: unknown })?.error === "unauthorized";
-	} catch {
+	} catch (e) {
+		// Caller disconnect is not a verdict: propagate so failover stops
+		// instead of returning/rolling with a dead response. A total-deadline
+		// expiry (caller signal still live) just means "not the worker reject".
+		if (signal?.aborted) throw e;
 		return false;
 	}
 }
@@ -484,7 +503,7 @@ export async function relayFetch(
 			// 429/408/403/5xx: this egress IP is limited/flagged or the relay
 			// is unhealthy — cool it down and roll to the next candidate.
 			markRelayFailure(relay, res.status, rid);
-			// Drain the error body so the socket is released before retrying.
+			// Cancel the discarded body so the socket is released before retrying.
 			await discardRejectedBody(res, opts.signal);
 			lastError = new Error(`relay ${relay} → HTTP ${res.status} (attempt ${attempt + 1}, rid ${rid})`);
 		} catch (e) {
