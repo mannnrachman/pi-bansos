@@ -181,12 +181,13 @@ export const responseVia = new WeakMap<Response, string>();
 type RelayHealth = { consecutiveFailures: number; cooldownUntil: number };
 const relayHealth = new Map<string, RelayHealth>();
 // A relay that does not even return headers within this window is dead for
-// this attempt; the body phase after headers is not bounded by it.
-export const RELAY_CONNECT_TIMEOUT_MS = 20_000;
+// this attempt; the body phase after headers is not bounded by it (only the
+// caller's signal applies there).
+export const RELAY_HEADER_TIMEOUT_MS = 60_000;
 function markRelaySuccess(url: string): void {
 	relayHealth.delete(url);
 }
-function markRelayFailure(url: string, status?: number): void {
+function markRelayFailure(url: string, status?: number, rid?: string): void {
 	const prev = relayHealth.get(url) ?? { consecutiveFailures: 0, cooldownUntil: 0 };
 	const consecutive = prev.consecutiveFailures + 1;
 	// 429 = quota hit: give it a real rest (90s base). 403 = egress IP flagged
@@ -199,7 +200,7 @@ function markRelayFailure(url: string, status?: number): void {
 		consecutiveFailures: consecutive,
 		cooldownUntil: Date.now() + cooldownMs,
 	});
-	log("warn", "relay cooling down", { url, status: status ?? 0, cooldownMs });
+	log("warn", "relay cooling down", { url, status: status ?? 0, cooldownMs, ...(rid ? { rid } : {}) });
 }
 function relayHealthy(url: string): boolean {
 	const h = relayHealth.get(url);
@@ -227,14 +228,111 @@ function orderedRelayCandidates(): string[] {
 // BANSOS_DEBUG for the gated relay debug log (mirrors core.ts).
 const BANSOS_DEBUG = process.env.BANSOS_DEBUG === "1";
 
+/** Read a response body to text with a byte-silence deadline: the timer
+ *  resets on every chunk, so slow-but-arriving bodies complete while a
+ *  wedged leg (headers sent, body never finishes) is cancelled instead of
+ *  hanging the caller forever. Caller abort also cancels the read. */
+export async function readResponseTextBounded(
+	res: Response,
+	opts: { stallMs?: number; signal?: AbortSignal } = {},
+): Promise<string> {
+	const stallMs = opts.stallMs ?? 120_000;
+	const reader = res.body?.getReader();
+	if (!reader) return "";
+	const decoder = new TextDecoder();
+	let out = "";
+	let timer: NodeJS.Timeout | undefined;
+	const onAbort = () => {
+		void reader.cancel(opts.signal?.reason).catch(() => undefined);
+	};
+	opts.signal?.addEventListener("abort", onAbort, { once: true });
+	try {
+		if (opts.signal?.aborted) {
+			await reader.cancel(opts.signal.reason).catch(() => undefined);
+			throw opts.signal.reason ?? new Error("aborted");
+		}
+		for (;;) {
+			const { promise: stallPromise, resolve: resolveStall } =
+				Promise.withResolvers<"stall">();
+			timer = setTimeout(() => resolveStall("stall"), stallMs);
+			timer.unref?.();
+			const winner = await Promise.race([
+				reader.read().then((v) => ({ kind: "chunk" as const, v })),
+				stallPromise.then(() => ({ kind: "stall" as const })),
+			]);
+			clearTimeout(timer);
+			if (winner.kind === "stall") {
+				const err = new Error(`response stall: no bytes for ${stallMs}ms`);
+				await reader.cancel(err).catch(() => undefined);
+				throw err;
+			}
+			if (winner.v.done) break;
+			out += decoder.decode(winner.v.value, { stream: true });
+		}
+		out += decoder.decode();
+		if (opts.signal?.aborted) throw opts.signal.reason ?? new Error("aborted");
+		return out;
+	} finally {
+		clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onAbort);
+		reader.releaseLock();
+	}
+}
+
+/**
+ * Signal for discarded-response reads: the caller's disconnect signal plus
+ * a hard total deadline. Total, not per-chunk stall — a body trickling
+ * bytes forever still cannot block relay failover, and expiry cancels the
+ * underlying reader. Never applied to successful streams returned to the
+ * caller (those keep only the disconnect signal, no total deadline).
+ */
+function rejectedReadSignal(signal?: AbortSignal, ms = 2_000): AbortSignal {
+	const timeout = AbortSignal.timeout(ms);
+	return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+/** Cancel a discarded relay response body outright (never read/buffer it):
+ *  an unfinished or trickling body cannot block failover, and the socket is
+ *  released by destroying the stream. The cancel itself is raced against a
+ *  short timeout so a stuck cancel cannot block either. */
+export async function discardRejectedBody(res: Response, signal?: AbortSignal): Promise<void> {
+	const body = res.body;
+	if (!body) return;
+	const reason = signal?.aborted
+		? signal.reason
+		: new Error("discarding rejected relay response");
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		await Promise.race([
+			body.cancel(reason).catch(() => undefined),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, 2_000);
+				timer.unref?.();
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
 /** True for the worker's bare auth reject `{"error":"unauthorized"}` — the
  *  hardened worker's own 401, distinct from structured upstream 401 bodies.
  *  Reads a clone so the original response stays streamable to the caller. */
-async function isWorkerUnauthorized(res: Response): Promise<boolean> {
+async function isWorkerUnauthorized(res: Response, signal?: AbortSignal): Promise<boolean> {
 	try {
-		const j = (await res.clone().json()) as { error?: unknown };
-		return j?.error === "unauthorized";
-	} catch {
+		// Hard total deadline (not just stall): the worker's reject body is
+		// tiny and instant, so a wedged/trickling clone must not block
+		// failover — expiry cancels the clone read.
+		const text = await readResponseTextBounded(res.clone(), {
+			stallMs: 2_000,
+			signal: rejectedReadSignal(signal),
+		});
+		return (JSON.parse(text) as { error?: unknown })?.error === "unauthorized";
+	} catch (e) {
+		// Caller disconnect is not a verdict: propagate so failover stops
+		// instead of returning/rolling with a dead response. A total-deadline
+		// expiry (caller signal still live) just means "not the worker reject".
+		if (signal?.aborted) throw e;
 		return false;
 	}
 }
@@ -270,6 +368,7 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 			headers: flat,
 		},
 		(res) => {
+			clearTimeout(headerTimer);
 			const status = res.statusCode ?? 502;
 			if (BANSOS_DEBUG) {
 				try {
@@ -279,6 +378,7 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 							ts: new Date().toISOString(),
 							host: u.host,
 							status,
+							rid: flat["x-request-id"],
 							authSha: flat["x-relay-auth"]
 								? createHash("sha256").update(flat["x-relay-auth"]).digest("hex").slice(0, 12)
 								: "-",
@@ -304,7 +404,11 @@ function relayHttpsFetch(urlStr: string, opts: RequestInit): Promise<Response> {
 			resolve(new Response(Readable.toWeb(res), { status, headers: resHeaders }));
 		},
 	);
-	req.on("error", reject);
+	const headerTimer = setTimeout(() => {
+		req.destroy(new Error(`relay header timeout after ${RELAY_HEADER_TIMEOUT_MS}ms`));
+	}, RELAY_HEADER_TIMEOUT_MS);
+	headerTimer.unref?.();
+	req.on("error", (e) => { clearTimeout(headerTimer); reject(e); });
 	const sig = opts.signal as AbortSignal | undefined;
 	if (sig) {
 		if (sig.aborted) req.destroy(new Error("aborted"));
@@ -323,67 +427,63 @@ export async function relayFetch(
 ): Promise<Response> {
 	const isOpencode = url.startsWith(UPSTREAM_OPENCODE);
 	const state = getRelayState();
+	const directOpts = (): RequestInit => ({
+		...opts,
+		signal: opts.signal
+			? AbortSignal.any([opts.signal, AbortSignal.timeout(300_000)])
+			: AbortSignal.timeout(300_000),
+	});
 	if (!state.enabled)
 		return isOpencode
-			? transport.opencodeFetch(url, opts)
-			: transport.fetch(url, opts);
+			? transport.opencodeFetch(url, directOpts())
+			: transport.fetch(url, directOpts());
 	const candidates = orderedRelayCandidates();
 	if (candidates.length === 0)
 		return isOpencode
-			? transport.opencodeFetch(url, opts)
-			: transport.fetch(url, opts);
+			? transport.opencodeFetch(url, directOpts())
+			: transport.fetch(url, directOpts());
+	// Per-attempt header deadline lives inside relayHttpsFetch (disarmed at
+	// headers), so attempts use the caller's signal as-is: client disconnect
+	// only, never a whole-request timeout that would kill a long generation
+	// mid-body. Direct fallbacks re-add the 300s bound via directOpts().
 	const u = new URL(url);
-	// Catalog/health GETs are replay-safe; an inference POST may already have
-	// been delivered when a timeout fires, so those run without the connect
-	// deadline (the caller's own 300 s signal still applies).
-	const replaySafe = (opts.method ?? "GET").toUpperCase() !== "POST";
+	const rid = randomBytes(8).toString("hex");
 	let lastError: unknown = null;
-	for (const relay of candidates) {
-		const connectAbort = replaySafe ? new AbortController() : null;
-		const timer = connectAbort
-			? setTimeout(
-					() => connectAbort.abort(new Error(`relay ${relay} connect timeout`)),
-					RELAY_CONNECT_TIMEOUT_MS,
-				)
-			: undefined;
-		const signal = opts.signal
-			? connectAbort
-				? AbortSignal.any([opts.signal, connectAbort.signal])
-				: opts.signal
-			: connectAbort?.signal;
+	for (const [attempt, relay] of candidates.entries()) {
 		try {
 			noteRelayHit();
 			const sendViaRelay = async (auth?: string): Promise<Response> => {
 				const headers = new Headers(opts.headers);
 				headers.set("x-relay-target", `${u.protocol}//${u.host}`);
 				headers.set("x-relay-path", `${u.pathname}${u.search}`);
+				headers.set("x-request-id", rid);
 				if (auth) headers.set("x-relay-auth", auth);
-				const r = await relayHttpsFetch(relay, { ...opts, headers, signal });
+				const r = await relayHttpsFetch(relay, { ...opts, headers });
 				responseVia.set(r, relay);
 				return r;
 			};
 			const relayAuth = state.relays.find((r) => r.url === relay)?.auth;
 			let res = await sendViaRelay(relayAuth);
-			let worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+			let worker401 = res.status === 401 && (await isWorkerUnauthorized(res, opts.signal));
 			if (worker401) {
 				// Bare worker 401 = our stored secret is stale. Secrets rotate
 				// when another process redeploys the worker; this process keeps
 				// the snapshot it loaded at boot. Reload state from disk and
 				// retry once with the fresh secret instead of surfacing a
 				// credential error for a local bookkeeping lag.
-				await res.arrayBuffer().catch(() => undefined);
+				await discardRejectedBody(res, opts.signal);
 				const fresh = resolveRelayState();
 				const freshAuth = fresh.relays.find((r) => r.url === relay)?.auth;
 				if (freshAuth && freshAuth !== relayAuth) {
 					res = await sendViaRelay(freshAuth);
-					worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+					worker401 = res.status === 401 && (await isWorkerUnauthorized(res, opts.signal));
 				}
 				if (worker401) {
 					// Still rejected with the on-disk secret: bad/stale relay.
 					// Cool it down and roll/fall back like other relay faults.
-					markRelayFailure(relay, res.status);
-					await res.arrayBuffer().catch(() => undefined);
-					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth)`);
+					markRelayFailure(relay, res.status, rid);
+					await discardRejectedBody(res, opts.signal);
+					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth, attempt ${attempt + 1}, rid ${rid})`);
 					continue;
 				}
 			}
@@ -402,19 +502,16 @@ export async function relayFetch(
 			}
 			// 429/408/403/5xx: this egress IP is limited/flagged or the relay
 			// is unhealthy — cool it down and roll to the next candidate.
-			markRelayFailure(relay, res.status);
-			// Drain the error body so the socket is released before retrying.
-			await res.arrayBuffer().catch(() => undefined);
-			lastError = new Error(`relay ${relay} → HTTP ${res.status}`);
+			markRelayFailure(relay, res.status, rid);
+			// Cancel the discarded body so the socket is released before retrying.
+			await discardRejectedBody(res, opts.signal);
+			lastError = new Error(`relay ${relay} → HTTP ${res.status} (attempt ${attempt + 1}, rid ${rid})`);
 		} catch (e) {
-			clearTimeout(timer);
 			// A client disconnect must stop the roll, not replay it on every
 			// remaining relay with an already-aborted signal.
 			if (opts.signal?.aborted) throw e;
-			markRelayFailure(relay);
+			markRelayFailure(relay, undefined, rid);
 			lastError = e;
-		} finally {
-			clearTimeout(timer);
 		}
 	}
 	if (opts.signal?.aborted) {
@@ -422,11 +519,12 @@ export async function relayFetch(
 	}
 	log("warn", "all relays failed, falling back to direct", {
 		url,
+		rid,
 		error: String(lastError),
 	});
 	return isOpencode
-		? transport.opencodeFetch(url, opts)
-		: transport.fetch(url, opts);
+		? transport.opencodeFetch(url, directOpts())
+		: transport.fetch(url, directOpts());
 }
 
 // ── Deploy a fresh Vercel relay ──────────────────────────────────────────────

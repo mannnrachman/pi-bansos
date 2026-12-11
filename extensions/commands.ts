@@ -448,8 +448,10 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 					return;
 				}
 				const updated = modelsFromCache(cache);
+				const age = (t?: number) =>
+					t ? `${Math.max(0, Math.round((Date.now() - t) / 1000))}s ago` : "never";
 				ctx.ui.notify(
-					`Model catalog refreshed: ${updated.length} known free models. Restart pi to update the model picker.`,
+					`Model catalog refreshed: ${updated.length} known free models (opencode ${age(cache.opencodeAt)}, kilo ${age(cache.kiloAt)}). Restart pi to update the model picker.`,
 					"info",
 				);
 			} else if (sub === "hide") {

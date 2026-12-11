@@ -6,6 +6,17 @@ import type http from "node:http";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { log } from "./core.ts";
+// Byte-silence watchdog: a wedged upstream leg (headers sent, body never
+// arrives) is cut after this long without a single chunk; slow-but-alive
+// generations re-arm it on every chunk and are never killed by a total bound.
+let stallCutMs = ((): number => {
+	const v = Number(process.env.BANSOS_STALL_CUT_MS);
+	return Number.isFinite(v) && v > 0 && v <= 2147483647 ? v : 120_000;
+})();
+
+export function _setStallCutMsForTest(ms: number): void {
+	stallCutMs = ms;
+}
 
 export function pipeUpstreamStream(
 	nodeStream: Readable,
@@ -16,16 +27,43 @@ export function pipeUpstreamStream(
 	nodeStream.on("error", (e: unknown) => {
 		log("error", "upstream stream error", { error: String(e) });
 		try {
-			const canSendError = !res.headersSent;
-			if (canSendError)
-				res.writeHead(502, { "content-type": "application/json" });
-			res.end(
-				canSendError
-					? JSON.stringify({ error: "upstream stream error" })
-					: undefined,
-			);
+			if (res.headersSent) {
+				// Headers already went out: a plain end would look like a complete
+				// response truncated mid-event. Destroy the socket (no error arg:
+				// an error-arg destroy emits 'error' on res, which callers may not
+				// listen for) so the client sees a transport failure, not EOF.
+				res.destroy();
+				return;
+			}
+			res.writeHead(502, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error: "upstream stream error" }));
 		} catch {}
 	});
+	let stallTimer: NodeJS.Timeout | undefined;
+	const armStallTimer = (): void => {
+		clearTimeout(stallTimer);
+		stallTimer = setTimeout(() => {
+			// Paused by downstream backpressure: not a stall. Re-arm and let
+			// the resume event / next chunk drive the deadline from there.
+			if (nodeStream.isPaused()) {
+				armStallTimer();
+				return;
+			}
+			log("error", "upstream stream stalled; aborting", { stallMs: stallCutMs });
+			nodeStream.destroy(new Error(`upstream stall: no bytes for ${stallCutMs}ms`));
+		}, stallCutMs);
+		stallTimer.unref?.();
+	};
+	const clearStallTimer = (): void => {
+		if (stallTimer) clearTimeout(stallTimer);
+		stallTimer = undefined;
+	};
+	armStallTimer();
+	nodeStream.on("data", armStallTimer);
+	nodeStream.once("close", clearStallTimer);
+	res.once("close", clearStallTimer);
+	nodeStream.on("pause", clearStallTimer);
+	nodeStream.on("resume", armStallTimer);
 	const restorer = buildAliasRestorer(aliases);
 	const transform =
 		restorer && rewriteLine

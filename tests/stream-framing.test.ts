@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { Readable, Writable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { test } from "node:test";
-import { pipeUpstreamStream } from "../extensions/stream.ts";
+import { pipeUpstreamStream, _setStallCutMsForTest } from "../extensions/stream.ts";
+import { discardRejectedBody, readResponseTextBounded } from "../extensions/relay.ts";
 
 const pipe = pipeUpstreamStream;
 
@@ -53,4 +54,161 @@ test("restores non-_pi gated wire aliases (run_command, run_command_2, file_edit
 test("no-alias UTF-8 passthrough", async () => {
   const fixture = Buffer.from('data: {"text":"你好 🐦","name":"bash_pi"}\n\n');
   assert.equal(await collect(Array.from(fixture, b => Buffer.from([b]))), fixture.toString());
+});
+
+// The stall watchdog is wall-clock by design (it cuts byte-silence in real
+// time); fake timers cannot drive the stream events around it, so this test
+// uses a short real 30ms cut and awaits the actual finish/destroy signals.
+type MockResponse = Writable & {
+	headersSent: boolean;
+	writeHead: (...a: unknown[]) => unknown;
+};
+
+test("stall watchdog aborts a wedged upstream stream", async () => {
+	_setStallCutMsForTest(30);
+	try {
+		const output: Buffer[] = [];
+		const response = new Writable({
+			write(chunk, _encoding, callback) {
+				response.headersSent = true;
+				output.push(Buffer.from(chunk));
+				callback();
+			},
+		}) as unknown as MockResponse;
+		response.headersSent = false;
+		response.writeHead = () => {
+			response.headersSent = true;
+			return response;
+		};
+		const { promise: done, resolve: resolveDone, reject: rejectDone } =
+			Promise.withResolvers<void>();
+		response.on("finish", resolveDone);
+		response.on("error", rejectDone);
+		response.on("close", resolveDone);
+		const src = new PassThrough();
+		pipe(src, response, { bash_pi: "bash" });
+		src.write(Buffer.from('data: {"name":"bash_pi"}\n\n'));
+		const { promise: timeoutGuard, reject: rejectTimeout } =
+			Promise.withResolvers<never>();
+		setTimeout(() => rejectTimeout(new Error("watchdog did not fire")), 2_000);
+		await Promise.race([done, timeoutGuard]);
+		assert.equal(src.destroyed, true);
+		assert.equal(Buffer.concat(output).toString(), 'data: {"name":"bash"}\n\n');
+	} finally {
+		_setStallCutMsForTest(120_000);
+	}
+});
+
+test("stall watchdog suspends while the source is paused (backpressure)", async () => {
+	_setStallCutMsForTest(30);
+	try {
+		const output: Buffer[] = [];
+		const response = new Writable({
+			write(chunk, _encoding, callback) {
+				response.headersSent = true;
+				output.push(Buffer.from(chunk));
+				callback();
+			},
+		}) as unknown as MockResponse;
+		response.headersSent = false;
+		response.writeHead = () => {
+			response.headersSent = true;
+			return response;
+		};
+		const { promise: done, resolve: resolveDone, reject: rejectDone } =
+			Promise.withResolvers<void>();
+		response.on("finish", resolveDone);
+		response.on("close", resolveDone);
+		response.on("error", rejectDone);
+		const src = new PassThrough();
+		pipe(src, response, { bash_pi: "bash" });
+		src.write(Buffer.from('data: {"name":"bash_pi"}\n\n'));
+		src.pause();
+		await new Promise((r) => setTimeout(r, 80));
+		assert.equal(src.destroyed, false);
+		src.resume();
+		src.end();
+		await done;
+		assert.equal(Buffer.concat(output).toString(), 'data: {"name":"bash"}\n\n');
+	} finally {
+		_setStallCutMsForTest(120_000);
+	}
+});
+
+test("bounded reader cuts a wedged body and cancels its source", async () => {
+	let cancelled = false;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("partial"));
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	await assert.rejects(
+		readResponseTextBounded(new Response(body), { stallMs: 30 }),
+		/stall/,
+	);
+	assert.equal(cancelled, true);
+});
+
+test("bounded reader returns slow-but-arriving bodies intact", async () => {
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("a"));
+			setTimeout(() => {
+				controller.enqueue(new TextEncoder().encode("b"));
+				controller.close();
+			}, 40);
+		},
+	});
+	assert.equal(
+		await readResponseTextBounded(new Response(body), { stallMs: 200 }),
+		"ab",
+	);
+});
+
+test("bounded reader rejects (not partial-returns) when the caller signal aborts a trickling body", async () => {
+	let cancelled = false;
+	let timer: NodeJS.Timeout | undefined;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("a"));
+			timer = setInterval(() => {
+				try {
+					controller.enqueue(new TextEncoder().encode("b"));
+				} catch {}
+			}, 10);
+		},
+		cancel() {
+			cancelled = true;
+			if (timer) clearInterval(timer);
+		},
+	});
+	const ac = new AbortController();
+	setTimeout(() => ac.abort(new Error("client gone")), 25);
+	await assert.rejects(
+		readResponseTextBounded(new Response(body), {
+			stallMs: 5_000,
+			signal: ac.signal,
+		}),
+		/client gone/,
+	);
+	assert.equal(cancelled, true);
+});
+
+test("discardRejectedBody cancels a wedged discarded body promptly instead of reading it", async () => {
+	let cancelled = false;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("partial"));
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	const started = Date.now();
+	await discardRejectedBody(new Response(body));
+	assert.equal(cancelled, true);
+	assert.ok(Date.now() - started < 1_000);
 });
