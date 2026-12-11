@@ -277,8 +277,8 @@ export function mergeCatalogCache(
 ): CatalogCache {
 	// Per-source stamps: a source that failed keeps its prior instant (seeded
 	// from the legacy global fetchedAt when per-source fields are absent).
-	const opencodeAt = opencode ? now : (prior.opencodeAt ?? prior.fetchedAt);
-	const kiloAt = kilo ? now : (prior.kiloAt ?? prior.fetchedAt);
+	const opencodeAt = opencode ? now : prior.opencodeAt ?? (prior.opencode ? prior.fetchedAt : undefined);
+	const kiloAt = kilo ? now : prior.kiloAt ?? (prior.kilo ? prior.fetchedAt : undefined);
 	return {
 		fetchedAt: opencode || kilo ? now : prior.fetchedAt,
 		...(opencodeAt ? { opencodeAt } : {}),

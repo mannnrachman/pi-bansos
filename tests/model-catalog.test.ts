@@ -91,4 +91,7 @@ test("catalog merge keeps per-source timestamps and retains failed sources", () 
   assert.equal(fresh.opencodeAt, 50);
   assert.equal(fresh.kiloAt, undefined);
   assert.equal(fresh.kilo, undefined);
+  const neverFetched = mergeCatalogCache({ fetchedAt: 100, opencode: ["a"] }, new Set(["c"]), null, 200);
+  assert.equal(neverFetched.opencodeAt, 200);
+  assert.equal(neverFetched.kiloAt, undefined); // never succeeded: no seeded timestamp
 });

@@ -228,13 +228,62 @@ function orderedRelayCandidates(): string[] {
 // BANSOS_DEBUG for the gated relay debug log (mirrors core.ts).
 const BANSOS_DEBUG = process.env.BANSOS_DEBUG === "1";
 
+/** Read a response body to text with a byte-silence deadline: the timer
+ *  resets on every chunk, so slow-but-arriving bodies complete while a
+ *  wedged leg (headers sent, body never finishes) is cancelled instead of
+ *  hanging the caller forever. Caller abort also cancels the read. */
+export async function readResponseTextBounded(
+	res: Response,
+	opts: { stallMs?: number; signal?: AbortSignal } = {},
+): Promise<string> {
+	const stallMs = opts.stallMs ?? 120_000;
+	const reader = res.body?.getReader();
+	if (!reader) return "";
+	const decoder = new TextDecoder();
+	let out = "";
+	let timer: NodeJS.Timeout | undefined;
+	const onAbort = () => {
+		void reader.cancel(opts.signal?.reason).catch(() => undefined);
+	};
+	opts.signal?.addEventListener("abort", onAbort, { once: true });
+	try {
+		if (opts.signal?.aborted) throw opts.signal.reason ?? new Error("aborted");
+		for (;;) {
+			const { promise: stallPromise, resolve: resolveStall } =
+				Promise.withResolvers<"stall">();
+			timer = setTimeout(() => resolveStall("stall"), stallMs);
+			timer.unref?.();
+			const winner = await Promise.race([
+				reader.read().then((v) => ({ kind: "chunk" as const, v })),
+				stallPromise.then(() => ({ kind: "stall" as const })),
+			]);
+			clearTimeout(timer);
+			if (winner.kind === "stall") {
+				const err = new Error(`response stall: no bytes for ${stallMs}ms`);
+				await reader.cancel(err).catch(() => undefined);
+				throw err;
+			}
+			if (winner.v.done) break;
+			out += decoder.decode(winner.v.value, { stream: true });
+		}
+		out += decoder.decode();
+		return out;
+	} finally {
+		clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onAbort);
+		reader.releaseLock();
+	}
+}
+
 /** True for the worker's bare auth reject `{"error":"unauthorized"}` — the
  *  hardened worker's own 401, distinct from structured upstream 401 bodies.
  *  Reads a clone so the original response stays streamable to the caller. */
 async function isWorkerUnauthorized(res: Response): Promise<boolean> {
 	try {
-		const j = (await res.clone().json()) as { error?: unknown };
-		return j?.error === "unauthorized";
+		// Short stall bound: the worker's reject body is tiny and instant; a
+		// wedged clone must not block failover (stall cancels the clone read).
+		const text = await readResponseTextBounded(res.clone(), { stallMs: 2_000 });
+		return (JSON.parse(text) as { error?: unknown })?.error === "unauthorized";
 	} catch {
 		return false;
 	}
@@ -374,7 +423,7 @@ export async function relayFetch(
 				// the snapshot it loaded at boot. Reload state from disk and
 				// retry once with the fresh secret instead of surfacing a
 				// credential error for a local bookkeeping lag.
-				await res.arrayBuffer().catch(() => undefined);
+				await readResponseTextBounded(res, { stallMs: 2_000 }).catch(() => undefined);
 				const fresh = resolveRelayState();
 				const freshAuth = fresh.relays.find((r) => r.url === relay)?.auth;
 				if (freshAuth && freshAuth !== relayAuth) {
@@ -385,7 +434,7 @@ export async function relayFetch(
 					// Still rejected with the on-disk secret: bad/stale relay.
 					// Cool it down and roll/fall back like other relay faults.
 					markRelayFailure(relay, res.status, rid);
-					await res.arrayBuffer().catch(() => undefined);
+					await readResponseTextBounded(res, { stallMs: 2_000 }).catch(() => undefined);
 					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth, attempt ${attempt + 1}, rid ${rid})`);
 					continue;
 				}
@@ -407,7 +456,7 @@ export async function relayFetch(
 			// is unhealthy — cool it down and roll to the next candidate.
 			markRelayFailure(relay, res.status, rid);
 			// Drain the error body so the socket is released before retrying.
-			await res.arrayBuffer().catch(() => undefined);
+			await readResponseTextBounded(res, { stallMs: 2_000 }).catch(() => undefined);
 			lastError = new Error(`relay ${relay} → HTTP ${res.status} (attempt ${attempt + 1}, rid ${rid})`);
 		} catch (e) {
 			// A client disconnect must stop the roll, not replay it on every

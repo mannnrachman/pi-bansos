@@ -23,7 +23,7 @@ import {
 	rewriteModelInSseLine,
 } from "./kilo-fallback.ts";
 import { getAliveCatalog, KILO_MODEL_IDS, KILO_MODELS } from "./models.ts";
-import { getRelayState, relayFetch, responseVia } from "./relay.ts";
+import { getRelayState, readResponseTextBounded, relayFetch, responseVia } from "./relay.ts";
 import { buildAliasRestorer, pipeUpstreamStream } from "./stream.ts";
 import {
 	clampRetryAfterSeconds,
@@ -201,7 +201,7 @@ async function serveKiloFallback(
 		return { ok: false, error: String(e).slice(0, 200) };
 	}
 	if (!response.ok) {
-		const text = await response.text().catch(() => "");
+		const text = await readResponseTextBounded(response, { signal }).catch(() => "");
 		noteUpstreamResponse(
 			"kilo",
 			KILO_FALLBACK_MODEL,
@@ -241,7 +241,7 @@ async function serveKiloFallback(
 	}
 	let text: string;
 	try {
-		text = await response.text();
+		text = await readResponseTextBounded(response, { signal });
 	} catch (e) {
 		// A client disconnect aborts the upstream read too: report through the
 		// normal result path instead of throwing past the request handler.
@@ -499,7 +499,7 @@ export function startProxy(
 						transport,
 					);
 					if (response.status === 429 || response.status === 403) {
-						const text = await response.text().catch(() => "");
+						const text = await readResponseTextBounded(response, { signal: reqAbort.signal }).catch(() => "");
 						noteUpstreamResponse(
 							upstream,
 							model,
@@ -536,7 +536,7 @@ export function startProxy(
 							res,
 						);
 					} else {
-						const data = await response.text();
+						const data = await readResponseTextBounded(response, { signal: reqAbort.signal });
 						const ct =
 							response.headers.get("content-type") || "application/json";
 						res.writeHead(response.status, { "content-type": ct });
@@ -728,7 +728,7 @@ export function startProxy(
 						}
 
 						if (response.status === 429 || response.status === 403) {
-							const text = await response.text().catch(() => "");
+							const text = await readResponseTextBounded(response, { signal: reqAbort.signal }).catch(() => "");
 							const kind = classifyUpstreamError(response.status, text);
 							// A quota wall served through the WARP tunnel spends the
 							// /64 this attempt left from: record it BEFORE any
@@ -933,7 +933,7 @@ export function startProxy(
 						} else {
 							let data: string;
 							try {
-								data = await response.text();
+								data = await readResponseTextBounded(response, { signal: reqAbort.signal });
 							} catch (e) {
 								// A disconnect aborts the body read: the handler's own
 								// cleanup ends the response, so just surface the reason.
