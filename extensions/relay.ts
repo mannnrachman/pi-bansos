@@ -247,7 +247,10 @@ export async function readResponseTextBounded(
 	};
 	opts.signal?.addEventListener("abort", onAbort, { once: true });
 	try {
-		if (opts.signal?.aborted) throw opts.signal.reason ?? new Error("aborted");
+		if (opts.signal?.aborted) {
+			await reader.cancel(opts.signal.reason).catch(() => undefined);
+			throw opts.signal.reason ?? new Error("aborted");
+		}
 		for (;;) {
 			const { promise: stallPromise, resolve: resolveStall } =
 				Promise.withResolvers<"stall">();
@@ -267,6 +270,7 @@ export async function readResponseTextBounded(
 			out += decoder.decode(winner.v.value, { stream: true });
 		}
 		out += decoder.decode();
+		if (opts.signal?.aborted) throw opts.signal.reason ?? new Error("aborted");
 		return out;
 	} finally {
 		clearTimeout(timer);
@@ -275,14 +279,39 @@ export async function readResponseTextBounded(
 	}
 }
 
+/**
+ * Signal for discarded-response reads: the caller's disconnect signal plus
+ * a hard total deadline. Total, not per-chunk stall — a body trickling
+ * bytes forever still cannot block relay failover, and expiry cancels the
+ * underlying reader. Never applied to successful streams returned to the
+ * caller (those keep only the disconnect signal, no total deadline).
+ */
+function rejectedReadSignal(signal?: AbortSignal, ms = 2_000): AbortSignal {
+	const timeout = AbortSignal.timeout(ms);
+	return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+/** Drain-or-cancel a rejected relay response body under a hard deadline so
+ *  an unfinished body cannot block failover to the next candidate. */
+async function discardRejectedBody(res: Response, signal?: AbortSignal): Promise<void> {
+	await readResponseTextBounded(res, {
+		stallMs: 2_000,
+		signal: rejectedReadSignal(signal),
+	}).catch(() => undefined);
+}
+
 /** True for the worker's bare auth reject `{"error":"unauthorized"}` — the
  *  hardened worker's own 401, distinct from structured upstream 401 bodies.
  *  Reads a clone so the original response stays streamable to the caller. */
-async function isWorkerUnauthorized(res: Response): Promise<boolean> {
+async function isWorkerUnauthorized(res: Response, signal?: AbortSignal): Promise<boolean> {
 	try {
-		// Short stall bound: the worker's reject body is tiny and instant; a
-		// wedged clone must not block failover (stall cancels the clone read).
-		const text = await readResponseTextBounded(res.clone(), { stallMs: 2_000 });
+		// Hard total deadline (not just stall): the worker's reject body is
+		// tiny and instant, so a wedged/trickling clone must not block
+		// failover — expiry cancels the clone read.
+		const text = await readResponseTextBounded(res.clone(), {
+			stallMs: 2_000,
+			signal: rejectedReadSignal(signal),
+		});
 		return (JSON.parse(text) as { error?: unknown })?.error === "unauthorized";
 	} catch {
 		return false;
@@ -416,25 +445,25 @@ export async function relayFetch(
 			};
 			const relayAuth = state.relays.find((r) => r.url === relay)?.auth;
 			let res = await sendViaRelay(relayAuth);
-			let worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+			let worker401 = res.status === 401 && (await isWorkerUnauthorized(res, opts.signal));
 			if (worker401) {
 				// Bare worker 401 = our stored secret is stale. Secrets rotate
 				// when another process redeploys the worker; this process keeps
 				// the snapshot it loaded at boot. Reload state from disk and
 				// retry once with the fresh secret instead of surfacing a
 				// credential error for a local bookkeeping lag.
-				await readResponseTextBounded(res, { stallMs: 2_000 }).catch(() => undefined);
+				await discardRejectedBody(res, opts.signal);
 				const fresh = resolveRelayState();
 				const freshAuth = fresh.relays.find((r) => r.url === relay)?.auth;
 				if (freshAuth && freshAuth !== relayAuth) {
 					res = await sendViaRelay(freshAuth);
-					worker401 = res.status === 401 && (await isWorkerUnauthorized(res));
+					worker401 = res.status === 401 && (await isWorkerUnauthorized(res, opts.signal));
 				}
 				if (worker401) {
 					// Still rejected with the on-disk secret: bad/stale relay.
 					// Cool it down and roll/fall back like other relay faults.
 					markRelayFailure(relay, res.status, rid);
-					await readResponseTextBounded(res, { stallMs: 2_000 }).catch(() => undefined);
+					await discardRejectedBody(res, opts.signal);
 					lastError = new Error(`relay ${relay} → HTTP 401 (worker auth, attempt ${attempt + 1}, rid ${rid})`);
 					continue;
 				}
@@ -456,7 +485,7 @@ export async function relayFetch(
 			// is unhealthy — cool it down and roll to the next candidate.
 			markRelayFailure(relay, res.status, rid);
 			// Drain the error body so the socket is released before retrying.
-			await readResponseTextBounded(res, { stallMs: 2_000 }).catch(() => undefined);
+			await discardRejectedBody(res, opts.signal);
 			lastError = new Error(`relay ${relay} → HTTP ${res.status} (attempt ${attempt + 1}, rid ${rid})`);
 		} catch (e) {
 			// A client disconnect must stop the roll, not replay it on every

@@ -167,3 +167,32 @@ test("bounded reader returns slow-but-arriving bodies intact", async () => {
 		"ab",
 	);
 });
+
+test("bounded reader rejects (not partial-returns) when the caller signal aborts a trickling body", async () => {
+	let cancelled = false;
+	let timer: NodeJS.Timeout | undefined;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("a"));
+			timer = setInterval(() => {
+				try {
+					controller.enqueue(new TextEncoder().encode("b"));
+				} catch {}
+			}, 10);
+		},
+		cancel() {
+			cancelled = true;
+			if (timer) clearInterval(timer);
+		},
+	});
+	const ac = new AbortController();
+	setTimeout(() => ac.abort(new Error("client gone")), 25);
+	await assert.rejects(
+		readResponseTextBounded(new Response(body), {
+			stallMs: 5_000,
+			signal: ac.signal,
+		}),
+		/client gone/,
+	);
+	assert.equal(cancelled, true);
+});
