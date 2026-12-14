@@ -716,6 +716,10 @@ export class WarpHopEngine {
 	private readonly onLog?: WarpEngineDeps["onLog"];
 
 	private child: ChildProcess | null = null;
+	// True when readiness came from another process's healthy daemon on our
+	// port (adopted in ensureStarted) rather than a child we spawned. Status
+	// must still report running: the lane only needs the proxy port.
+	private adopted = false;
 	private startedAt: string | null = null;
 	private hops = 0;
 	private lastHopAt = 0;
@@ -799,12 +803,14 @@ export class WarpHopEngine {
 				this.startedAt = null;
 			}
 		});
+		this.adopted = false;
 		this.child = child;
 		this.startedAt = new Date(this.now()).toISOString();
 		return child;
 	}
 
 	private stopChild(): void {
+		this.adopted = false;
 		const child = this.child;
 		this.child = null;
 		this.startedAt = null;
@@ -899,7 +905,18 @@ export class WarpHopEngine {
 		this.writeWireproxyConf();
 		await this.killStaleFn(this.wireproxyConf);
 		this.spawnChild(wireproxy);
-		const trace = await this.waitReady();
+		let trace = await this.waitReady();
+		if (!trace) {
+			// Cold-start handshake can exceed one readiness window (observed
+			// with a fresh registration): respawn once and wait again before
+			// declaring the tunnel unavailable, mirroring the hop path.
+			this.onLog?.("warn", "WARP tunnel slow to become ready; retrying spawn", {});
+			this.stopChild();
+			this.writeWireproxyConf();
+			await this.killStaleFn(this.wireproxyConf);
+			this.spawnChild(wireproxy);
+			trace = await this.waitReady();
+		}
 		if (!trace) {
 			this.stopChild();
 			throw new Error(
@@ -931,6 +948,7 @@ export class WarpHopEngine {
 		// proxy, not by which process spawned it, so contention self-heals.
 		const adopted = await this.traceFn(this.proxyUrl).catch(() => null);
 		if (adopted) {
+			this.adopted = true;
 			this.lastIp = adopted.ip;
 			this.lastError = null;
 			this.onLog?.("info", "WARP tunnel adopted from another process", {
@@ -939,6 +957,7 @@ export class WarpHopEngine {
 			});
 			return true;
 		}
+		this.adopted = false;
 		this.starting = this.startInternal()
 			.then(() => true)
 			.catch((e: unknown) => {
@@ -1184,7 +1203,7 @@ export class WarpHopEngine {
 	getStatus(): WarpStatus {
 		return {
 			installed: this.hasBinaries(),
-			running: Boolean(this.child),
+			running: Boolean(this.child) || this.adopted,
 			pid: this.child?.pid ?? null,
 			startedAt: this.startedAt,
 			proxyUrl: this.proxyUrl,

@@ -400,7 +400,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 						ctx.ui.notify(
 							[
 								`WARP: ${relayState.warp?.enabled ? "ON" : isWarpAutoActivated() ? "ON (auto)" : "OFF"} (auto-hop: ${relayState.warp?.autoHop !== false ? "ON" : "OFF"}, proactive: ${proactivePolicy.getSettings().enabled && relayState.warp?.proactive !== false ? "ON" : "OFF"})`,
-								`tunnel: ${ws.running ? `UP (pid ${ws.pid})` : "DOWN"} → ${ws.proxyUrl}`,
+								`tunnel: ${ws.running ? (ws.pid ? `UP (pid ${ws.pid})` : "UP (shared process)") : "DOWN"} → ${ws.proxyUrl}`,
 								`egress IP: ${ws.lastIp ?? "n/a"} | hops: ${ws.hops}${ws.lastHopAt ? ` (last ${ws.lastHopAt})` : ""}`,
 								`binaries: ${ws.installed ? "installed" : "missing — run /bansos warp setup"}`,
 								...(ws.lastError ? [`last error: ${ws.lastError}`] : []),
