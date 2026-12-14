@@ -716,6 +716,13 @@ export class WarpHopEngine {
 	private readonly onLog?: WarpEngineDeps["onLog"];
 
 	private child: ChildProcess | null = null;
+	// True when readiness came from another process's healthy daemon on our
+	// port (adopted in ensureStarted) rather than a child we spawned. Status
+	// must still report running: the lane only needs the proxy port.
+	private adopted = false;
+	// Bumped by stop(): a startup in flight captures the epoch at entry and
+	// must not (re)spawn a daemon once the epoch moves.
+	private startEpoch = 0;
 	private startedAt: string | null = null;
 	private hops = 0;
 	private lastHopAt = 0;
@@ -799,12 +806,14 @@ export class WarpHopEngine {
 				this.startedAt = null;
 			}
 		});
+		this.adopted = false;
 		this.child = child;
 		this.startedAt = new Date(this.now()).toISOString();
 		return child;
 	}
 
 	private stopChild(): void {
+		this.adopted = false;
 		const child = this.child;
 		this.child = null;
 		this.startedAt = null;
@@ -878,6 +887,8 @@ export class WarpHopEngine {
 	}
 
 	private async startInternal(): Promise<TraceInfo> {
+		const epoch = this.startEpoch;
+		const cancelled = () => epoch !== this.startEpoch;
 		const { wireproxy } = this.ensureRuntime();
 		fs.mkdirSync(this.dataDir, { recursive: true });
 
@@ -898,13 +909,36 @@ export class WarpHopEngine {
 
 		this.writeWireproxyConf();
 		await this.killStaleFn(this.wireproxyConf);
+		if (cancelled()) throw new Error("WARP startup cancelled");
 		this.spawnChild(wireproxy);
-		const trace = await this.waitReady();
+		let trace = await this.waitReady();
+		if (!trace) {
+			// waitReady also returns null when stop() cleared the child: a
+			// cancelled startup must not respawn a daemon nobody owns.
+			if (cancelled()) {
+				this.stopChild();
+				throw new Error("WARP startup cancelled");
+			}
+			// Cold-start handshake can exceed one readiness window (observed
+			// with a fresh registration): respawn once and wait again before
+			// declaring the tunnel unavailable, mirroring the hop path.
+			this.onLog?.("warn", "WARP tunnel slow to become ready; retrying spawn", {});
+			this.stopChild();
+			this.writeWireproxyConf();
+			await this.killStaleFn(this.wireproxyConf);
+			if (cancelled()) throw new Error("WARP startup cancelled");
+			this.spawnChild(wireproxy);
+			trace = await this.waitReady();
+		}
 		if (!trace) {
 			this.stopChild();
 			throw new Error(
 				`wireproxy tunnel not ready within ${Math.round(this.readyTimeoutMs / 1000)}s (port ${this.proxyPort} in use or WireGuard UDP blocked?)`,
 			);
+		}
+		if (cancelled()) {
+			this.stopChild();
+			throw new Error("WARP startup cancelled");
 		}
 		this.lastIp = trace.ip;
 		this.lastError = null;
@@ -931,6 +965,7 @@ export class WarpHopEngine {
 		// proxy, not by which process spawned it, so contention self-heals.
 		const adopted = await this.traceFn(this.proxyUrl).catch(() => null);
 		if (adopted) {
+			this.adopted = true;
 			this.lastIp = adopted.ip;
 			this.lastError = null;
 			this.onLog?.("info", "WARP tunnel adopted from another process", {
@@ -939,6 +974,7 @@ export class WarpHopEngine {
 			});
 			return true;
 		}
+		this.adopted = false;
 		this.starting = this.startInternal()
 			.then(() => true)
 			.catch((e: unknown) => {
@@ -1075,6 +1111,8 @@ export class WarpHopEngine {
 	private async hopInternal(
 		opts: { force?: boolean; cooldownMs?: number } = {},
 	): Promise<HopResult> {
+		const epoch = this.startEpoch;
+		const cancelled = () => epoch !== this.startEpoch;
 		const cooldownMs = opts.cooldownMs ?? HOP_COOLDOWN_MS;
 		const elapsed = this.now() - this.lastHopAt;
 		if (!opts.force && this.lastHopAt > 0 && elapsed < cooldownMs) {
@@ -1118,9 +1156,17 @@ export class WarpHopEngine {
 
 			this.writeWireproxyConf();
 			await this.killStaleFn(this.wireproxyConf);
+			if (cancelled()) {
+				this.stopChild();
+				return { ok: false, error: "WARP hop cancelled" };
+			}
 			this.spawnChild(wireproxy);
 			let trace = await this.waitReady();
 			if (!trace) {
+				if (cancelled()) {
+					this.stopChild();
+					return { ok: false, error: "WARP hop cancelled" };
+				}
 				// The WireGuard handshake can take longer than the standard
 				// window on a cold network (observed: first successful trace
 				// >25 s after spawn). The fresh registration is already done —
@@ -1131,6 +1177,10 @@ export class WarpHopEngine {
 				this.stopChild();
 				this.writeWireproxyConf();
 				await this.killStaleFn(this.wireproxyConf);
+				if (cancelled()) {
+					this.stopChild();
+					return { ok: false, error: "WARP hop cancelled" };
+				}
 				this.spawnChild(wireproxy);
 				trace = await this.waitReady();
 			}
@@ -1138,6 +1188,10 @@ export class WarpHopEngine {
 				this.stopChild();
 				last = { ok: false, error: "tunnel not ready after hop" };
 				break;
+			}
+			if (cancelled()) {
+				this.stopChild();
+				return { ok: false, error: "WARP hop cancelled" };
 			}
 
 			this.hops += 1;
@@ -1164,7 +1218,7 @@ export class WarpHopEngine {
 			if (attempt < 3) this.stopChild();
 		}
 
-		if (!last.ok) {
+		if (!last.ok && !cancelled()) {
 			this.lastError = last.error ?? "hop failed";
 			// Best effort: bring the tunnel back up. The account from the
 			// failed hop stays in place, so this restarts wireproxy on the
@@ -1177,14 +1231,33 @@ export class WarpHopEngine {
 	}
 
 	async stop(): Promise<void> {
+		this.startEpoch++;
 		this.stopChild();
 		this.onLog?.("info", "WARP wireproxy stopped");
+	}
+
+	/**
+	 * Revalidate an adopted (foreign-owned) tunnel with a fresh trace: the
+	 * owning process can stop its daemon at any time, and a single past
+	 * trace must not keep status/warm-up believing the proxy is up. Owned
+	 * children and non-adopted state are untouched (ensureStarted owns
+	 * recovery); a failed revalidation just clears `adopted`.
+	 */
+	async refreshAdopted(): Promise<void> {
+		if (!this.adopted || this.child) return;
+		const trace = await this.traceFn(this.proxyUrl).catch(() => null);
+		if (trace) {
+			this.lastIp = trace.ip;
+			this.lastError = null;
+		} else {
+			this.adopted = false;
+		}
 	}
 
 	getStatus(): WarpStatus {
 		return {
 			installed: this.hasBinaries(),
-			running: Boolean(this.child),
+			running: Boolean(this.child) || this.adopted,
 			pid: this.child?.pid ?? null,
 			startedAt: this.startedAt,
 			proxyUrl: this.proxyUrl,
