@@ -909,12 +909,16 @@ export class WarpHopEngine {
 
 		this.writeWireproxyConf();
 		await this.killStaleFn(this.wireproxyConf);
+		if (cancelled()) throw new Error("WARP startup cancelled");
 		this.spawnChild(wireproxy);
 		let trace = await this.waitReady();
 		if (!trace) {
 			// waitReady also returns null when stop() cleared the child: a
 			// cancelled startup must not respawn a daemon nobody owns.
-			if (cancelled()) throw new Error("WARP startup cancelled");
+			if (cancelled()) {
+				this.stopChild();
+				throw new Error("WARP startup cancelled");
+			}
 			// Cold-start handshake can exceed one readiness window (observed
 			// with a fresh registration): respawn once and wait again before
 			// declaring the tunnel unavailable, mirroring the hop path.
@@ -1107,6 +1111,8 @@ export class WarpHopEngine {
 	private async hopInternal(
 		opts: { force?: boolean; cooldownMs?: number } = {},
 	): Promise<HopResult> {
+		const epoch = this.startEpoch;
+		const cancelled = () => epoch !== this.startEpoch;
 		const cooldownMs = opts.cooldownMs ?? HOP_COOLDOWN_MS;
 		const elapsed = this.now() - this.lastHopAt;
 		if (!opts.force && this.lastHopAt > 0 && elapsed < cooldownMs) {
@@ -1150,9 +1156,17 @@ export class WarpHopEngine {
 
 			this.writeWireproxyConf();
 			await this.killStaleFn(this.wireproxyConf);
+			if (cancelled()) {
+				this.stopChild();
+				return { ok: false, error: "WARP hop cancelled" };
+			}
 			this.spawnChild(wireproxy);
 			let trace = await this.waitReady();
 			if (!trace) {
+				if (cancelled()) {
+					this.stopChild();
+					return { ok: false, error: "WARP hop cancelled" };
+				}
 				// The WireGuard handshake can take longer than the standard
 				// window on a cold network (observed: first successful trace
 				// >25 s after spawn). The fresh registration is already done —
@@ -1163,6 +1177,10 @@ export class WarpHopEngine {
 				this.stopChild();
 				this.writeWireproxyConf();
 				await this.killStaleFn(this.wireproxyConf);
+				if (cancelled()) {
+					this.stopChild();
+					return { ok: false, error: "WARP hop cancelled" };
+				}
 				this.spawnChild(wireproxy);
 				trace = await this.waitReady();
 			}
@@ -1170,6 +1188,10 @@ export class WarpHopEngine {
 				this.stopChild();
 				last = { ok: false, error: "tunnel not ready after hop" };
 				break;
+			}
+			if (cancelled()) {
+				this.stopChild();
+				return { ok: false, error: "WARP hop cancelled" };
 			}
 
 			this.hops += 1;
@@ -1196,7 +1218,7 @@ export class WarpHopEngine {
 			if (attempt < 3) this.stopChild();
 		}
 
-		if (!last.ok) {
+		if (!last.ok && !cancelled()) {
 			this.lastError = last.error ?? "hop failed";
 			// Best effort: bring the tunnel back up. The account from the
 			// failed hop stays in place, so this restarts wireproxy on the
