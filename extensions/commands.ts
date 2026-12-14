@@ -263,6 +263,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 				)
 					flash();
 			} else if (sub === "status") {
+				await warpEngine.refreshAdopted();
 				const ws = warpEngine.getStatus();
 				const warpOn = Boolean(relayState.warp?.enabled || isWarpAutoActivated());
 				const warpMode =
@@ -396,6 +397,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 							ctx.ui.notify(`WARP hop failed: ${r.error ?? "unknown"}`, "error");
 						}
 					} else {
+						await warpEngine.refreshAdopted();
 						const ws = warpEngine.getStatus();
 						ctx.ui.notify(
 							[

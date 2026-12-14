@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { test } from "node:test";
 import { pipeUpstreamStream, _setStallCutMsForTest } from "../extensions/stream.ts";
-import { discardRejectedBody, readResponseTextBounded } from "../extensions/relay.ts";
+import { discardRejectedBody, readResponseTextBounded, rejectedReadSignal } from "../extensions/relay.ts";
 
 const pipe = pipeUpstreamStream;
 
@@ -209,6 +209,34 @@ test("discardRejectedBody cancels a wedged discarded body promptly instead of re
 	});
 	const started = Date.now();
 	await discardRejectedBody(new Response(body));
+	assert.equal(cancelled, true);
+	assert.ok(Date.now() - started < 1_000);
+});
+
+test("rejectedReadSignal total deadline cuts a trickling rejected body", async () => {
+	let cancelled = false;
+	let timer: NodeJS.Timeout | undefined;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("a"));
+			timer = setInterval(() => {
+				try {
+					controller.enqueue(new TextEncoder().encode("b"));
+				} catch {}
+			}, 10);
+		},
+		cancel() {
+			cancelled = true;
+			if (timer) clearInterval(timer);
+		},
+	});
+	const started = Date.now();
+	await assert.rejects(
+		readResponseTextBounded(new Response(body), {
+			stallMs: 5_000,
+			signal: rejectedReadSignal(new AbortController().signal, 30),
+		}),
+	);
 	assert.equal(cancelled, true);
 	assert.ok(Date.now() - started < 1_000);
 });

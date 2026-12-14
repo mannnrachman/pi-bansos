@@ -286,7 +286,7 @@ export async function readResponseTextBounded(
  * underlying reader. Never applied to successful streams returned to the
  * caller (those keep only the disconnect signal, no total deadline).
  */
-function rejectedReadSignal(signal?: AbortSignal, ms = 2_000): AbortSignal {
+export function rejectedReadSignal(signal?: AbortSignal, ms = 2_000): AbortSignal {
 	const timeout = AbortSignal.timeout(ms);
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
