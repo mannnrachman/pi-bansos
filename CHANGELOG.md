@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Opt-in auto discovery (`BANSOS_DISCOVER=1`)** — free models the curated tables do not cover are registered from the same live listings the catalog sweep already reads, with the specs those listings publish (context, output cap, modalities, tools/reasoning) instead of a hand-maintained entry. Admission is strict: Zen rows need `type: "chat"`, text output, tool support and `cost.text.{input,output}.price == 0`; Kilo rows need `isFree: true` with a `0` prompt price, text output and tools, and tool-call-only lanes (`supported_parameters` with no generation key) are refused. Curated ids always win, so a hand-checked spec is never degraded by a catalog guess. The background sweep and `/bansos refresh-models` register new models for the running session (`mergeAliveCatalog`), so a discovered id is routable by name before the next restart; only the picker waits.
+- **Discovered-model retirement ledger** — a discovered id that answers `410`, a model-level `404`, or `401` on either lane is written to `bansos-retired.json` and filtered from every later sweep, so a dead row cannot come back and fail a turn. A `429`/`403` is a rate limit on the egress, never a death, and never retires anything. `BANSOS_RETIRED_FILE` relocates the ledger.
+
+### Changed
+- **Kilo lane routing follows the registered source** — `isKilo` was decided by membership in the curated `KILO_MODEL_IDS` set, which would have sent every discovered Kilo row down the OpenCode lane. It now also matches an alive catalog entry whose source is `kilo`.
+- **Kilo error triage widened** — `401`/`404`/`410` are now read (previous 0.9.x only read `429`/`403` there), so a gone row is retired on its first refusal and its body is surfaced instead of being streamed as a completion.
+
 ## [0.9.5] - 2026-12-10
 
 ### Added

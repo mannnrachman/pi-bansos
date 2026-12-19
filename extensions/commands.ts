@@ -9,6 +9,7 @@ import {
 import {
 	getAliveCatalog,
 	loadCatalogCache,
+	mergeAliveCatalog,
 	modelsFromCache,
 	refreshCatalogCache,
 } from "./models.ts";
@@ -447,9 +448,11 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 					);
 					return;
 				}
-				const updated = modelsFromCache(cache);
+				const before = getAliveCatalog().length;
+				const updated = mergeAliveCatalog(modelsFromCache(cache));
+				const added = updated.length - before;
 				ctx.ui.notify(
-					`Model catalog refreshed: ${updated.length} known free models. Restart pi to update the model picker.`,
+					`Model catalog refreshed: ${updated.length} free models${added > 0 ? ` (+${added} new)` : ""}. Restart pi to update the model picker.`,
 					"info",
 				);
 			} else if (sub === "hide") {

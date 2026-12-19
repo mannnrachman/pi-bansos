@@ -6,6 +6,13 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { API, KILO_CHAT_URL, agentStateDir, log } from "./core.ts";
+import {
+	discoverySettingsFromEnv,
+	isModelDeath,
+	loadRetiredModels,
+	parseKiloDiscovered,
+	parseZenDiscovered,
+} from "./discovery.ts";
 import { opencodeHeaders } from "./wire.ts";
 
 // ── Model Definitions ──────────────────────────────────────────────
@@ -236,7 +243,31 @@ let aliveCatalog: RegisteredModel[] = [];
 // back to direct only when every relay failed. The response body is consumed
 // ── Health Check (OpenCode/Kilo catalogs; no per-model inference) ──
 const MODELS_CACHE_FILE = path.join(agentStateDir(), "bansos-models.json");
-export type CatalogCache = { fetchedAt: number; opencode?: string[]; kilo?: string[] };
+// `discovered` holds the free rows the curated tables do not cover, with the
+// specs their listing published (BANSOS_DISCOVER=1 only). Older caches have
+// neither field, so both are optional and validated on read.
+export type CatalogCache = {
+	fetchedAt: number;
+	opencode?: string[];
+	kilo?: string[];
+	discovered?: { opencode?: ModelDef[]; kilo?: ModelDef[] };
+};
+const isUsableDiscoveredModel = (value: unknown): value is ModelDef => {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const row = value as Record<string, unknown>;
+	return (
+		typeof row.id === "string" &&
+		row.id.length > 0 &&
+		typeof row.name === "string" &&
+		typeof row.reasoning === "boolean" &&
+		typeof row.contextWindow === "number" &&
+		row.contextWindow > 0 &&
+		typeof row.maxTokens === "number" &&
+		row.maxTokens > 0
+	);
+};
+const validDiscovered = (value: unknown): value is ModelDef[] =>
+	Array.isArray(value) && value.every(isUsableDiscoveredModel);
 export function loadCatalogCache(): CatalogCache {
 	try {
 		const data: unknown = JSON.parse(fs.readFileSync(MODELS_CACHE_FILE, "utf8"));
@@ -244,10 +275,27 @@ export function loadCatalogCache(): CatalogCache {
 		const raw = data as Record<string, unknown>;
 		const valid = (value: unknown): value is string[] =>
 			Array.isArray(value) && value.every((id) => typeof id === "string");
+		const discovered = raw.discovered;
+		const opencodeRows =
+			discovered && typeof discovered === "object" && "opencode" in discovered
+				? discovered.opencode
+				: undefined;
+		const kiloRows =
+			discovered && typeof discovered === "object" && "kilo" in discovered
+				? discovered.kilo
+				: undefined;
 		return {
 			fetchedAt: typeof raw.fetchedAt === "number" ? raw.fetchedAt : 0,
 			...(valid(raw.opencode) ? { opencode: raw.opencode } : {}),
 			...(valid(raw.kilo) ? { kilo: raw.kilo } : {}),
+			...(validDiscovered(opencodeRows) || validDiscovered(kiloRows)
+				? {
+						discovered: {
+							...(validDiscovered(opencodeRows) ? { opencode: opencodeRows } : {}),
+							...(validDiscovered(kiloRows) ? { kilo: kiloRows } : {}),
+						},
+					}
+				: {}),
 		};
 	} catch {
 		return { fetchedAt: 0 };
@@ -269,12 +317,26 @@ export function saveCatalogCache(next: CatalogCache): void {
 }
 export async function refreshCatalogCache(): Promise<CatalogCache> {
 	// A failed source keeps its own last-known catalog, not an empty list.
-	const [opencode, kilo] = await Promise.all([opencodeCatalog(), kiloCatalog()]);
+	const discover = discoverySettingsFromEnv().enabled;
+	const [opencode, kilo] = await Promise.all([
+		opencodeCatalog(discover),
+		kiloCatalog(discover),
+	]);
 	const prior = loadCatalogCache();
 	const next: CatalogCache = {
 		fetchedAt: opencode || kilo ? Date.now() : prior.fetchedAt,
-		...(opencode ? { opencode: [...opencode] } : prior.opencode ? { opencode: prior.opencode } : {}),
-		...(kilo ? { kilo: [...kilo] } : prior.kilo ? { kilo: prior.kilo } : {}),
+		...(opencode ? { opencode: [...opencode.ids] } : prior.opencode ? { opencode: prior.opencode } : {}),
+		...(kilo ? { kilo: [...kilo.ids] } : prior.kilo ? { kilo: prior.kilo } : {}),
+		// A source that failed this sweep keeps its own last-known rows; a
+		// successful one replaces them (including with "nothing new").
+		...(discover
+			? {
+					discovered: {
+						...(opencode ? { opencode: opencode.models } : prior.discovered?.opencode ? { opencode: prior.discovered.opencode } : {}),
+						...(kilo ? { kilo: kilo.models } : prior.discovered?.kilo ? { kilo: prior.discovered.kilo } : {}),
+					},
+				}
+			: {}),
 	};
 	if (opencode || kilo) saveCatalogCache(next);
 	return next;
@@ -286,21 +348,42 @@ export function modelsFromCache(cache: CatalogCache): RegisteredModel[] {
 	// after leaving /models (openrouter/free, verified 200). Keep catalog-listed
 	// models plus pinned extras; chat time (300s) surfaces real failures.
 	const pinnedKilo = new Set<string>(["openrouter/free"]);
-	return [
+	const curated: RegisteredModel[] = [
 		...KNOWN_MODELS.filter((model) => opencode.has(model.id)).map((model) => ({ ...model, source: "opencode" as const })),
 		...KILO_MODELS.filter((model) => kilo.has(model.id) || pinnedKilo.has(model.id)).map((model) => ({ ...model, source: "kilo" as const })),
 	];
+	if (!discoverySettingsFromEnv().enabled) return curated;
+	// Discovery only contributes ids the tables do not carry: a curated entry's
+	// hand-checked specs always win. The retired ledger drops rows that already
+	// answered a death verdict, so a dead id cannot come back on the next sweep.
+	const retired = loadRetiredModels();
+	const known = new Set(curated.map((model) => model.id));
+	const discovered: RegisteredModel[] = [];
+	for (const [source, rows] of [
+		["opencode", cache.discovered?.opencode],
+		["kilo", cache.discovered?.kilo],
+	] as const) {
+		for (const model of rows ?? []) {
+			if (retired.has(model.id) || known.has(model.id)) continue;
+			known.add(model.id);
+			discovered.push({ ...model, source });
+		}
+	}
+	return [...curated, ...discovered];
 }
 // Each upstream publishes a model list; fetch it ONCE (cached) and check
 // membership. A 1-token chat probe per model was too slow (large models need
 // 10s+ for the first token). Real usability is validated at chat time (300s).
+// With discovery on, the same single fetch also yields the specs for rows the
+// curated tables do not cover, so the picker sees them without a release.
+type CatalogSweep = { ids: Set<string>; models: ModelDef[] };
 function catalogIds(data: unknown): Set<string> | null {
 	if (!data || typeof data !== "object" || !Array.isArray((data as { data?: unknown }).data)) return null;
 	const items = (data as { data: unknown[] }).data;
 	if (!items.every((m) => m && typeof m === "object" && typeof (m as { id?: unknown }).id === "string")) return null;
 	return new Set(items.map((m) => (m as { id: string }).id));
 }
-async function opencodeCatalog(): Promise<Set<string> | null> {
+async function opencodeCatalog(discover: boolean): Promise<CatalogSweep | null> {
 	try {
 		// /zen/v1/models still answers 200 (chat moved to /inference/v1, the
 		// models fetcher did not).
@@ -308,17 +391,31 @@ async function opencodeCatalog(): Promise<Set<string> | null> {
 			headers: opencodeHeaders(),
 			signal: AbortSignal.timeout(10_000),
 		});
-		return r.ok ? catalogIds(await r.json()) : null;
+		if (!r.ok) return null;
+		const body: unknown = await r.json();
+		const ids = catalogIds(body);
+		if (!ids) return null;
+		return {
+			ids,
+			models: discover ? parseZenDiscovered(body, loadRetiredModels()) : [],
+		};
 	} catch {
 		return null;
 	}
 }
-async function kiloCatalog(): Promise<Set<string> | null> {
+async function kiloCatalog(discover: boolean): Promise<CatalogSweep | null> {
 	try {
 		const r = await fetch(KILO_CHAT_URL.replace("/chat/completions", "/models"), {
 			signal: AbortSignal.timeout(10_000),
 		});
-		return r.ok ? catalogIds(await r.json()) : null;
+		if (!r.ok) return null;
+		const body: unknown = await r.json();
+		const ids = catalogIds(body);
+		if (!ids) return null;
+		return {
+			ids,
+			models: discover ? parseKiloDiscovered(body, loadRetiredModels()) : [],
+		};
 	} catch {
 		return null;
 	}
@@ -329,4 +426,19 @@ export function getAliveCatalog(): RegisteredModel[] {
 }
 export function setAliveCatalog(models: RegisteredModel[]): void {
 	aliveCatalog = models;
+}
+/** Add models the current registration is missing, keeping the existing
+ *  order and every model already registered. A background catalog refresh
+ *  uses this: the provider list is fixed for a session, but the caller's
+ *  model was already resolved by id, so a newly discovered model can serve
+ *  the next turn (and show in /v1/models) without a restart. */
+export function mergeAliveCatalog(models: RegisteredModel[]): RegisteredModel[] {
+	const known = new Set(aliveCatalog.map((model) => model.id));
+	const added = models.filter((model) => !known.has(model.id));
+	if (added.length === 0) return aliveCatalog;
+	aliveCatalog = [...aliveCatalog, ...added];
+	log("info", "discovered models registered", {
+		added: added.map((model) => model.id),
+	});
+	return aliveCatalog;
 }

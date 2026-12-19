@@ -22,6 +22,7 @@ import {
 	rewriteModelInJson,
 	rewriteModelInSseLine,
 } from "./kilo-fallback.ts";
+import { noteDiscoveredDeath } from "./discovery.ts";
 import { getAliveCatalog, KILO_MODEL_IDS, KILO_MODELS } from "./models.ts";
 import { getRelayState, relayFetch, responseVia } from "./relay.ts";
 import { buildAliasRestorer, pipeUpstreamStream } from "./stream.ts";
@@ -322,11 +323,15 @@ export function startProxy(
 
 			try {
 				parsedBody = JSON.parse(bodyStr);
-				if (
-					typeof parsedBody?.model === "string" &&
-					KILO_MODEL_IDS.has(parsedBody.model)
-				) {
-					isKilo = true;
+				if (typeof parsedBody?.model === "string") {
+					// A discovered Kilo row is not in the curated id set; its
+					// registered source decides the lane instead (the host resolved
+					// the id from our own /v1/models list).
+					isKilo =
+						KILO_MODEL_IDS.has(parsedBody.model) ||
+						getAliveCatalog().some(
+							(m) => m.id === parsedBody?.model && m.source === "kilo",
+						);
 				}
 			} catch {}
 
@@ -504,7 +509,13 @@ export function startProxy(
 						},
 						transport,
 					);
-					if (response.status === 429 || response.status === 403) {
+					if (
+						response.status === 401 ||
+						response.status === 404 ||
+						response.status === 410 ||
+						response.status === 429 ||
+						response.status === 403
+					) {
 						const text = await response.text().catch(() => "");
 						noteUpstreamResponse(
 							upstream,
@@ -514,6 +525,10 @@ export function startProxy(
 							response.headers.get("retry-after"),
 							responseVia.get(response) ?? "direct",
 						);
+						// 401/404/410 are death verdicts for a discovered row: add it
+						// to the retired ledger so it is not rediscovered. A curated
+						// row is left to the next sweep.
+						noteDiscoveredDeath(model, response.status, text);
 						const errHeaders: Record<string, string> = {
 							"content-type":
 								response.headers.get("content-type") || "application/json",
@@ -731,6 +746,30 @@ export function startProxy(
 								signal,
 							});
 							via = "direct";
+						}
+
+						// 401/404/410 also land here for a discovered row that the
+						// listing still carries but the lane refuses (Kilo answers
+						// 401 INVALID_TOKEN for a gone id): retire it instead of
+						// surfacing the same refusal on every turn.
+						if (
+							response.status === 401 ||
+							response.status === 404 ||
+							response.status === 410
+						) {
+							const text = await response.text().catch(() => "");
+							noteDiscoveredDeath(model, response.status, text);
+							if (res.headersSent) return;
+							const errHeaders: Record<string, string> = {
+								"content-type":
+									response.headers.get("content-type") || "application/json",
+								"cache-control": "no-cache",
+								"x-accel-buffering": "no",
+								"x-content-type-options": "nosniff",
+							};
+							res.writeHead(response.status, errHeaders);
+							res.end(text);
+							return;
 						}
 
 						if (response.status === 429 || response.status === 403) {

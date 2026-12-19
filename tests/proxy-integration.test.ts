@@ -15,11 +15,16 @@ process.env.BANSOS_WARP_AUTO = "0";
 process.env.BANSOS_WARP_PROACTIVE = "0";
 process.env.BANSOS_KILO_FALLBACK = "0";
 process.env.BANSOS_DEBUG = "0";
+// The retirement ledger resolves at call time, so a temp file keeps the suite
+// off the real agent dir (Bun caches os.homedir(), a HOME swap is not enough).
+process.env.BANSOS_RETIRED_FILE = path.join(home, "bansos-retired.json");
+process.env.BANSOS_DISCOVER = "1";
 
 const { startProxy } = await import("../extensions/proxy.ts");
-const { KILO_MODELS, KNOWN_MODELS, setAliveCatalog } = await import(
+const { KILO_MODELS, KNOWN_MODELS, mergeAliveCatalog, setAliveCatalog } = await import(
 	"../extensions/models.ts"
 );
+const { loadRetiredModels } = await import("../extensions/discovery.ts");
 const { setRelayState } = await import("../extensions/relay.ts");
 const { KILO_CHAT_URL, UPSTREAM_OPENCODE } = await import("../extensions/core.ts");
 
@@ -65,6 +70,13 @@ const upstream = http.createServer((req, res) => {
 			body,
 		});
 		if (req.url === "/kilo") {
+			// A discovered row the gateway still lists but refuses: the death
+			// verdict the proxy turns into a ledger entry.
+			if (body.includes('"gone-kilo:free"')) {
+				res.writeHead(410, { "content-type": "application/json" });
+				res.end(JSON.stringify({ error: "Model has been deprecated" }));
+				return;
+			}
 			res.writeHead(200, { "content-type": "application/json" });
 			res.end(
 				JSON.stringify({
@@ -143,6 +155,36 @@ test("GET /v1/models serves only the alive catalog and never hits upstream", asy
 		"kilocode",
 	);
 	assert.equal(captured.length, 0);
+});
+
+test("a discovered Kilo row routes to the Kilo lane and a death verdict retires it", async () => {
+	// Not in KILO_MODEL_IDS: only the registered source can pick the lane.
+	const discovered = {
+		id: "gone-kilo:free",
+		name: "Gone Kilo",
+		reasoning: true,
+		contextWindow: 262_144,
+		maxTokens: 65_536,
+		thinkingFormat: "openrouter" as const,
+	};
+	mergeAliveCatalog([{ ...discovered, source: "kilo" as const }]);
+	captured.length = 0;
+	const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			model: discovered.id,
+			messages: [{ role: "user", content: "hi" }],
+		}),
+	});
+	assert.equal(res.status, 410);
+	await res.text();
+	assert.equal(captured.length, 1);
+	assert.equal(captured[0].path, "/kilo", "routed by registered source, not the curated id set");
+	assert.ok(
+		loadRetiredModels().has(discovered.id),
+		"the death verdict is in the retired ledger",
+	);
 });
 
 test("OpenCode chat applies the v3 wire, injects <env>/tools, and restores aliases", async () => {

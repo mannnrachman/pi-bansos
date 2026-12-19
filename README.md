@@ -25,7 +25,8 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 ## Features
 
 - **Zero cost** — all models free, no API key needed for supported upstreams
-- **23 models from 2 sources** — 11 OpenCode Zen + 12 KiloCode gateway
+- **22 curated models from 2 sources** — 11 OpenCode Zen + 11 KiloCode gateway
+- **Opt-in auto discovery (`BANSOS_DISCOVER=1`)** — free rows the curated tables do not cover are registered from the live Zen/Kilo listings, with the specs each listing publishes (context, output cap, modalities, tools). Curated entries always win; a discovered id that answers `410`/`404`/`401` is added to a retirement ledger so it is never rediscovered
 - **Works in both `pi` and `OMP`** — compatible with both Node.js (`pi`) and Bun (`omp`) runtimes, keeping separate per-host state in `~/.pi/agent/` and `~/.omp/agent/`
 - **Instant startup** — the model catalog is cached locally and registered without waiting on upstream; it refreshes in the background
 - **Auto health-check** — only catalog-listed models registered; dead ones skipped silently
@@ -40,6 +41,8 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 ## Models
 
 **22 curated total: 11 OpenCode + 11 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
+
+Set **`BANSOS_DISCOVER=1`** to also register free models the tables above do not carry yet — the same listings (`/zen/v1/models`, `/api/gateway/models`) are read for specs instead of only for ids. A row is admitted only when it is provably free (Zen `cost.*.price == 0`, Kilo `isFree: true` with price `0`), chat-compatible (`type: "chat"`, text output, tools supported), and not tool-call-only. Curated entries are never overridden, and a discovered model that answers `410`, a model-level `404`, or `401` is written to `bansos-retired.json` and dropped from the next sweep. Discovered models appear in `/model` after a restart; they are routable in the running session as soon as a background catalog refresh finds them.
 
 ### OpenCode Zen (11 models)
 
@@ -212,7 +215,7 @@ Run `/bansos` any time (works identically in **pi** and **OMP**):
 | `/bansos remove <URL>`          | Forget a saved relay (the active one can't be removed)                                    |
 | `/bansos deploy`                | **Deploy a fresh relay** (Cloudflare Workers by default; `/bansos deploy vercel` for Vercel) and switch to it |
 | `/bansos hide` / `/bansos show` | Hide or show the `bansos` status-bar entry (default: shown)                               |
-| `/bansos refresh-models`        | Force a model-catalog re-fetch (warns when it fails; list may be stale)                   |
+| `/bansos refresh-models`        | Force a model-catalog re-fetch (warns when it fails; list may be stale); with discovery on, new models are registered for the running session and the notice shows how many were added |
 
 ### Environment variables
 
@@ -220,6 +223,8 @@ Run `/bansos` any time (works identically in **pi** and **OMP**):
 BANSOS_PORT=18081 pi                         # custom proxy port (default 18080, bumps up to 18100)
 BANSOS_DEBUG=1 pi                            # print startup, relay, WARP, and triage diagnostics on stderr
 BANSOS_AUTO_CONTINUE=1 pi                    # opt in: continue the run after a threshold compaction (default: off)
+BANSOS_DISCOVER=1 pi                         # register free models the curated tables do not cover (default: off)
+BANSOS_RETIRED_FILE=/path/to/ledger.json pi  # relocate the discovered-model retirement ledger
 BANSOS_OPENCODE_UA=x.y.z pi                  # override OpenCode UA (bare version → dev-wire stamp, or a full UA)
 BANSOS_OPENCODE_PROXY=http://127.0.0.1:8080 pi # route OpenCode via a custom HTTP CONNECT proxy (JA4 preserved)
 WARP_PROXY_PORT=42901 pi                     # local wireproxy port for /bansos warp (default 42901)
@@ -320,7 +325,8 @@ pi-bansos writes its state into the **agent directory of the host that loaded it
 | File / Directory                | Purpose                                                                                      |
 | ------------------------------- | -------------------------------------------------------------------------------------------- |
 | `pi-bansos-relay-state.json`    | Relay on/off, saved relays (incl. auth secrets), WARP toggle, and status-bar preference; written `0600` |
-| `bansos-models.json`            | Cached upstream model catalog for instant startup, refreshed in background                   |
+| `bansos-models.json`            | Cached upstream model catalog for instant startup, refreshed in background (discovered specs included when `BANSOS_DISCOVER=1`) |
+| `bansos-retired.json`           | Discovered model ids that answered a death verdict (410/model-404/401), so they stay out of the picker |
 | `bansos-opencode-version.json`  | Cached latest `opencode-ai` dev-wire User-Agent stamp; read on an offline start               |
 | `bansos-warp/`                  | Optional WARP `/64` hop binaries (`bin/wgcf`, `bin/wireproxy`) and WireGuard/wireproxy state |
 | `bansos-warp/burnt-blocks.json` | `/64` blocks that hit the free wall today, so a hop never lands on one of them again          |
@@ -335,7 +341,8 @@ All state lives outside the package directory, so npm updates never wipe it. The
 - Upstream refusals are triaged, not replayed blindly: transient `429 "overloaded"` responses are retried automatically (~20 s window); quota `429 FreeUsageLimitError` auto-hops to a fresh WARP `/64` (reactive even before `/bansos warp on`) and rotates the client's session, or cools just that model when WARP is unavailable; while that quota cooldown runs — or the 5-minute fallback park is active — eligible turns are served from the Kilo fallback BEFORE the local guards, so a recorded OpenCode cooldown never hides a Kilo that is still alive and circuit-served turns burn no OpenCode rate-limit budget; IP-flag `403 "abusive traffic"` fails fast with a switch-egress hint (`/bansos warp on` or `/bansos deploy`) when neither WARP nor a relay is active; any 2xx clears cooldowns
 - Every `Retry-After` returned to OpenCode is clamped to **240 s** so a multi-hour upstream quota countdown never trips `retry.maxDelayMs`; the unclamped hint is still used internally for cooldown escalation
 - OpenCode's free limits are dynamic and metered per account/workspace/network — a shared or CGNAT IP can be flagged because of *other* users, which is where `/bansos warp on` or `/bansos deploy` helps immediately
-- Catalog specs (context, max output, modalities) come from the curated model lists in the extension; the cache only stores which IDs are alive
+- Catalog specs (context, max output, modalities) come from the curated model lists in the extension; the cache only stores which IDs are alive — plus the specs of discovered rows when `BANSOS_DISCOVER=1`
+- Discovery filters on the listing, not on a live probe: a discovered model that turns out unusable at chat time is retired on its first death verdict, and a lane that answers `429`/`403` is treated as a rate limit, never as a dead model
 - Threshold compaction is **not** auto-continued by default; set `BANSOS_AUTO_CONTINUE=1` to let pi-bansos queue the next step after a `threshold` compaction
 
 ## Source layout (maintainers)
@@ -347,6 +354,7 @@ The extension is a set of small modules under `extensions/`; `index.ts` is only 
 | `core.ts` | Agent state path, logging, upstream endpoints, BoringSSL-cipher fetch, local flood guard, injectable transport |
 | `wire.ts` | OpenCode v3 fingerprint: UA cache/override, `ses_…` sessions, request headers, tool aliases, `<env>` note |
 | `models.ts` | Curated model definitions and the live catalog cache/subset served at `/v1/models` |
+| `discovery.ts` | Opt-in discovery (`BANSOS_DISCOVER`): free-row parsing for both live listings, death verdicts, retirement ledger |
 | `stream.ts` | SSE/JSON piping, cross-chunk carry bound, tool-alias restoration |
 | `health.ts` | Reactive `429`/`403` triage, session burn, per-model/egress cooldowns |
 | `relay.ts` | Relay state, health-ordered failover, Vercel/Cloudflare Worker deployment |

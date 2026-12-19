@@ -18,6 +18,7 @@ import { registerBansosCommand, renderStatus } from "./commands.ts";
 import { HOST, log } from "./core.ts";
 import {
 	loadCatalogCache,
+	mergeAliveCatalog,
 	modelsFromCache,
 	refreshCatalogCache,
 	setAliveCatalog,
@@ -102,9 +103,14 @@ export default async function (pi: ExtensionAPI) {
 		() => undefined,
 	);
 	if (cached.opencode || cached.kilo) {
-		void refreshCatalogCache().catch((error) =>
-			log("warn", "model catalog refresh failed", { error: String(error) }),
-		);
+		// The proxy serves from the live catalog, so a sweep that turns up a
+		// discovered model adds it here too — the picker needs a restart, but
+		// the model is already routable by id.
+		void refreshCatalogCache()
+			.then((refreshed) => mergeAliveCatalog(modelsFromCache(refreshed)))
+			.catch((error) =>
+				log("warn", "model catalog refresh failed", { error: String(error) }),
+			);
 	}
 	// Keep the gate UA fresh without blocking startup.
 	void refreshOpenCodeUA().catch(() => undefined);
