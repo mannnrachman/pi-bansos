@@ -430,6 +430,187 @@ test("WarpHopEngine: hop survives a slow tunnel by respawning once instead of di
 	}
 });
 
+test("WarpHopEngine: adopted tunnel from another process reports running", async () => {
+	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-adopt-"));
+	try {
+		const binDir = path.join(dir, "bin");
+		fs.mkdirSync(binDir, { recursive: true });
+		const ext = process.platform === "win32" ? ".exe" : "";
+		fs.writeFileSync(path.join(binDir, `wgcf${ext}`), "stub", { mode: 0o755 });
+		fs.writeFileSync(path.join(binDir, `wireproxy${ext}`), "stub", { mode: 0o755 });
+
+		let spawned = 0;
+		let adoptUp = true;
+		const engine = new WarpHopEngine({
+			dataDir: dir,
+			proxyPort: 43999,
+			readyPollMs: 5,
+			readyTimeoutMs: 500,
+			killStaleFn: async () => {},
+			spawnDaemon: () => {
+				spawned++;
+				const fake = new EventEmitter() as unknown as ChildProcess;
+				fake.pid = 41000 + spawned;
+				fake.kill = () => fake.emit("exit", 0);
+				return fake;
+			},
+			traceFn: async () =>
+				adoptUp ? { ip: "2606:4700:110:40::5", warp: "on" } : null,
+		});
+
+		assert.equal(await engine.ensureStarted(), true);
+		assert.equal(spawned, 0, "adoption must not spawn a competing daemon");
+		assert.equal(engine.getStatus().running, true);
+		assert.equal(engine.getStatus().pid, null);
+		assert.equal(engine.getStatus().lastIp, "2606:4700:110:40::5");
+
+		// Shared daemon still answering: revalidation keeps it running.
+		await engine.refreshAdopted();
+		assert.equal(engine.getStatus().running, true);
+
+		// Foreign owner stops the daemon: revalidation clears adopted state.
+		adoptUp = false;
+		await engine.refreshAdopted();
+		assert.equal(engine.getStatus().running, false);
+
+		await engine.stop();
+		assert.equal(engine.getStatus().running, false);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("WarpHopEngine: cold start respawns once when the first readiness window expires", async () => {
+	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-cold-"));
+	try {
+		const binDir = path.join(dir, "bin");
+		fs.mkdirSync(binDir, { recursive: true });
+		const ext = process.platform === "win32" ? ".exe" : "";
+		fs.writeFileSync(path.join(binDir, `wgcf${ext}`), "stub", { mode: 0o755 });
+		fs.writeFileSync(path.join(binDir, `wireproxy${ext}`), "stub", { mode: 0o755 });
+
+		let clock = 3_000_000;
+		let regCounter = 0;
+		let spawnCount = 0;
+		const logs: string[] = [];
+		const engine = new WarpHopEngine({
+			dataDir: dir,
+			proxyPort: 43999,
+			now: () => clock,
+			readyPollMs: 5,
+			readyTimeoutMs: 1_000,
+			killStaleFn: async () => {},
+			onLog: (level, message) => logs.push(`${level}: ${message}`),
+			runCmd: async (_bin, args, cwd) => {
+				if (args[0] === "register") {
+					regCounter++;
+					fs.writeFileSync(
+						path.join(cwd, "wgcf-account.toml"),
+						`device_id = "cold-${regCounter}"\n`,
+					);
+					return { code: 0, stdout: "ok", stderr: "" };
+				}
+				if (args[0] === "generate") {
+					fs.writeFileSync(
+						path.join(cwd, "wgcf-profile.conf"),
+						"[Interface]\nPrivateKey = dummy\n",
+					);
+					return { code: 0, stdout: "ok", stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: "unexpected" };
+			},
+			spawnDaemon: () => {
+				spawnCount++;
+				const fake = new EventEmitter() as unknown as ChildProcess;
+				fake.pid = 42000 + spawnCount;
+				fake.kill = () => fake.emit("exit", 0);
+				return fake;
+			},
+			traceFn: async () => {
+				clock += 200;
+				// Dark before spawn (adopt check) and during the first spawn's
+				// readiness window; answers only after the respawn.
+				if (spawnCount < 2) return null;
+				return { ip: "2606:4700:110:50::9", warp: "on" };
+			},
+		});
+
+		assert.equal(await engine.ensureStarted(), true);
+		assert.equal(regCounter, 1, "registration must not be redone for the retry");
+		assert.equal(spawnCount, 2, "exactly one respawn on cold start");
+		assert.ok(logs.some((l) => l.includes("retrying spawn")), "retry must be logged");
+		assert.equal(engine.getStatus().running, true);
+		assert.equal(engine.getStatus().lastIp, "2606:4700:110:50::9");
+
+		await engine.stop();
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("WarpHopEngine: stop() during startup prevents the readiness respawn", async () => {
+	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-stopstart-"));
+	try {
+		const binDir = path.join(dir, "bin");
+		fs.mkdirSync(binDir, { recursive: true });
+		const ext = process.platform === "win32" ? ".exe" : "";
+		fs.writeFileSync(path.join(binDir, `wgcf${ext}`), "stub", { mode: 0o755 });
+		fs.writeFileSync(path.join(binDir, `wireproxy${ext}`), "stub", { mode: 0o755 });
+
+		let clock = 4_000_000;
+		let spawnCount = 0;
+		const engine = new WarpHopEngine({
+			dataDir: dir,
+			proxyPort: 43999,
+			now: () => clock,
+			readyPollMs: 5,
+			readyTimeoutMs: 1_000,
+			killStaleFn: async () => {},
+			runCmd: async (_bin, args, cwd) => {
+				if (args[0] === "register") {
+					fs.writeFileSync(
+						path.join(cwd, "wgcf-account.toml"),
+						'device_id = "stopstart"\n',
+					);
+					return { code: 0, stdout: "ok", stderr: "" };
+				}
+				if (args[0] === "generate") {
+					fs.writeFileSync(
+						path.join(cwd, "wgcf-profile.conf"),
+						"[Interface]\nPrivateKey = dummy\n",
+					);
+					return { code: 0, stdout: "ok", stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: "unexpected" };
+			},
+			spawnDaemon: () => {
+				spawnCount++;
+				const fake = new EventEmitter() as unknown as ChildProcess;
+				fake.pid = 43000 + spawnCount;
+				fake.kill = () => fake.emit("exit", 0);
+				return fake;
+			},
+			traceFn: async () => {
+				clock += 200;
+				return null;
+			},
+		});
+
+		const started = engine.ensureStarted();
+		for (let i = 0; i < 200 && spawnCount === 0; i++) {
+			await new Promise((r) => setTimeout(r, 1));
+		}
+		assert.equal(spawnCount, 1, "startup should have spawned once");
+		await engine.stop();
+		assert.equal(await started, false);
+		assert.equal(spawnCount, 1, "cancelled startup must not respawn");
+		assert.equal(engine.getStatus().running, false);
+		assert.match(engine.getStatus().lastError ?? "", /cancelled/);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("WarpHopEngine: hop fails cleanly when the tunnel never becomes ready", async () => {
 	const dir = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-dead-"));
 	try {
@@ -482,6 +663,106 @@ test("WarpHopEngine: hop fails cleanly when the tunnel never becomes ready", asy
 		await engine.stop();
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("WarpHopEngine: stop() during registration prevents any spawn on start and hop", async () => {
+	const makeEngine = (
+		dir: string,
+		counters: { spawns: number; registers: number },
+		gatedRegister: number,
+		gate: Promise<void>,
+		entered: () => void,
+	) => {
+		const binDir = path.join(dir, "bin");
+		fs.mkdirSync(binDir, { recursive: true });
+		const ext = process.platform === "win32" ? ".exe" : "";
+		fs.writeFileSync(path.join(binDir, `wgcf${ext}`), "stub", { mode: 0o755 });
+		fs.writeFileSync(path.join(binDir, `wireproxy${ext}`), "stub", { mode: 0o755 });
+		return new WarpHopEngine({
+			dataDir: dir,
+			proxyPort: 43999,
+			readyPollMs: 5,
+			readyTimeoutMs: 2_000,
+			killStaleFn: async () => {},
+			runCmd: async (_bin, args, cwd) => {
+				if (args[0] === "register") {
+					counters.registers++;
+					if (counters.registers === gatedRegister) {
+						entered();
+						await gate;
+					}
+					fs.writeFileSync(
+						path.join(cwd, "wgcf-account.toml"),
+						`device_id = "dev-${counters.registers}"\n`,
+					);
+					return { code: 0, stdout: "ok", stderr: "" };
+				}
+				if (args[0] === "generate") {
+					fs.writeFileSync(
+						path.join(cwd, "wgcf-profile.conf"),
+						"[Interface]\nPrivateKey = dummy\n",
+					);
+					return { code: 0, stdout: "ok", stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: "unexpected" };
+			},
+			spawnDaemon: () => {
+				counters.spawns++;
+				const fake = new EventEmitter() as unknown as ChildProcess;
+				fake.pid = 43000 + counters.spawns;
+				fake.kill = () => fake.emit("exit", 0);
+				return fake;
+			},
+			traceFn: async () =>
+				counters.spawns === 0
+					? null
+					: { ip: "2606:4700:110:60::3", warp: "on" },
+		});
+	};
+
+	// Start cancelled while registering: no daemon is ever spawned.
+	const dirA = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-stopstart-"));
+	try {
+		const counters = { spawns: 0, registers: 0 };
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const engine = makeEngine(dirA, counters, 1, gate.promise, () =>
+			entered.resolve(),
+		);
+		const started = engine.ensureStarted();
+		await entered.promise;
+		await engine.stop();
+		gate.resolve();
+		assert.equal(await started, false);
+		assert.equal(counters.spawns, 0, "cancelled startup must not spawn wireproxy");
+		assert.equal(engine.getStatus().running, false);
+	} finally {
+		fs.rmSync(dirA, { recursive: true, force: true });
+	}
+
+	// Hop cancelled while re-registering: the initial daemon is the only spawn.
+	const dirB = fs.mkdtempSync(path.join(tmpdir(), "bansos-warp-stophop-"));
+	try {
+		const counters = { spawns: 0, registers: 0 };
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const engine = makeEngine(dirB, counters, 2, gate.promise, () =>
+			entered.resolve(),
+		);
+		assert.equal(await engine.ensureStarted(), true);
+		assert.equal(counters.spawns, 1);
+		const hopping = engine.hop({ force: true });
+		await entered.promise;
+		await engine.stop();
+		gate.resolve();
+		const res = await hopping;
+		assert.equal(res.ok, false);
+		assert.match(res.error ?? "", /cancelled/);
+		assert.equal(counters.spawns, 1, "cancelled hop must not spawn a new daemon");
+		assert.equal(engine.getStatus().running, false);
+	} finally {
+		fs.rmSync(dirB, { recursive: true, force: true });
 	}
 });
 

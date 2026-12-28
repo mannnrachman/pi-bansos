@@ -146,15 +146,18 @@ export function waitForHop(pending: Promise<unknown>, ms: number): Promise<void>
 export function warmProactiveWarp(reason: string): Promise<void> {
 	if (!proactiveHopAllowed()) return Promise.resolve();
 	if (warpWarmPromise) return warpWarmPromise;
-	// Already up and not due for a rotation (nor on a spent block): nothing to warm.
-	if (
-		warpEngine.getStatus().running &&
-		!proactivePolicy.decision().hop &&
-		!warpEngine.currentBurnt()
-	)
-		return Promise.resolve();
 	warpWarmPromise = (async () => {
 		try {
+			// An adopted (shared-process) tunnel may have died since it was
+			// traced: revalidate before trusting `running` to skip warm-up.
+			await warpEngine.refreshAdopted();
+			// Already up and not due for a rotation (nor on a spent block): nothing to warm.
+			if (
+				warpEngine.getStatus().running &&
+				!proactivePolicy.decision().hop &&
+				!warpEngine.currentBurnt()
+			)
+				return;
 			// `/bansos warp off` may land during the (possibly minutes-long)
 			// binary install: re-check before starting the tunnel, and again
 			// after startup — an off that landed mid-start must stop the

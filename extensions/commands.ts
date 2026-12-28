@@ -263,6 +263,7 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 				)
 					flash();
 			} else if (sub === "status") {
+				await warpEngine.refreshAdopted();
 				const ws = warpEngine.getStatus();
 				const warpOn = Boolean(relayState.warp?.enabled || isWarpAutoActivated());
 				const warpMode =
@@ -396,11 +397,12 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 							ctx.ui.notify(`WARP hop failed: ${r.error ?? "unknown"}`, "error");
 						}
 					} else {
+						await warpEngine.refreshAdopted();
 						const ws = warpEngine.getStatus();
 						ctx.ui.notify(
 							[
 								`WARP: ${relayState.warp?.enabled ? "ON" : isWarpAutoActivated() ? "ON (auto)" : "OFF"} (auto-hop: ${relayState.warp?.autoHop !== false ? "ON" : "OFF"}, proactive: ${proactivePolicy.getSettings().enabled && relayState.warp?.proactive !== false ? "ON" : "OFF"})`,
-								`tunnel: ${ws.running ? `UP (pid ${ws.pid})` : "DOWN"} → ${ws.proxyUrl}`,
+								`tunnel: ${ws.running ? (ws.pid ? `UP (pid ${ws.pid})` : "UP (shared process)") : "DOWN"} → ${ws.proxyUrl}`,
 								`egress IP: ${ws.lastIp ?? "n/a"} | hops: ${ws.hops}${ws.lastHopAt ? ` (last ${ws.lastHopAt})` : ""}`,
 								`binaries: ${ws.installed ? "installed" : "missing — run /bansos warp setup"}`,
 								...(ws.lastError ? [`last error: ${ws.lastError}`] : []),
@@ -448,8 +450,10 @@ export function registerBansosCommand(pi: ExtensionAPI): void {
 					return;
 				}
 				const updated = modelsFromCache(cache);
+				const age = (t?: number) =>
+					t ? `${Math.max(0, Math.round((Date.now() - t) / 1000))}s ago` : "never";
 				ctx.ui.notify(
-					`Model catalog refreshed: ${updated.length} known free models. Restart pi to update the model picker.`,
+					`Model catalog refreshed: ${updated.length} known free models (opencode ${age(cache.opencodeAt)}, kilo ${age(cache.kiloAt)}). Restart pi to update the model picker.`,
 					"info",
 				);
 			} else if (sub === "hide") {
