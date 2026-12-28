@@ -354,8 +354,18 @@ export async function tlsCustomFetch(
 				),
 			);
 		}
+		// The error listener MUST exist before any req.destroy(): a destroyed
+		// request emits "error" on the next tick, and under Bun a destroyed
+		// request whose error has no listener becomes a process-level
+		// uncaughtException that kills the omp host (issue #21).
+		req.on("error", (err) => {
+			preconnectedSocket?.destroy();
+			reject(err);
+		});
 		if (opts.signal) {
 			if (opts.signal.aborted) {
+				// Destroying with the listener attached turns the abort into a
+				// rejection of THIS promise instead of an uncaught error.
 				req.destroy(opts.signal.reason ?? new Error("Aborted"));
 				preconnectedSocket?.destroy();
 				return;
@@ -366,10 +376,6 @@ export async function tlsCustomFetch(
 				{ once: true },
 			);
 		}
-		req.on("error", (err) => {
-			preconnectedSocket?.destroy();
-			reject(err);
-		});
 		if (bodyBuf) req.end(bodyBuf);
 		else req.end();
 	});

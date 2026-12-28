@@ -39,9 +39,11 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 
 ## Models
 
-**22 curated total: 11 OpenCode + 11 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
+**19 curated total: 9 OpenCode + 10 KiloCode.** All models are free. The provider is one `bansos` entry, but model names show their upstream: **OpenCode** or **KiloCode**. The startup check only verifies catalog membership; upstream access can still change between startup and a request.
 
-### OpenCode Zen (11 models)
+**Auto-discovery (0.9.6, [#19](https://github.com/mannnrachman/pi-bansos/issues/19))**: on every catalog refresh, new zero-cost entries register themselves — OpenCode entries free in the live zen catalog with tool support, KiloCode entries with the `:free` suffix or a `$0` prompt price plus tool support. They are named `<Model> (auto)`, get their limits from the live catalog, and are re-derived on every refresh, so a model that leaves the catalog or turns paid drops from the served list the same way it arrived. Curated ids always win on collision; known-unusable ids (decision-only, tool-only, probe-dead) stay on a permanent skip list.
+
+### OpenCode Zen (9 models)
 
 | Model ID | Name | Vision | API | Context | Max Output | Reasoning |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -54,8 +56,6 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 | `muse-ember-1.1-free` | Muse Ember 1.1 Free | ✅ | chat | 1M tokens | 270K tokens | ✅ |
 | `nemotron-3.5-lightning-free` | Nemotron 3.5 Lightning Free | ❌ | chat | 262K tokens | 262K tokens | ✅ |
 | `nemotron-3.5-super-vl-free` | Nemotron 3.5 Super VL Free | ✅ | chat | 1M tokens | 131K tokens | ✅ |
-| `seaglass-alpha-free` | Seaglass Alpha Free | ❌ | chat | 1M tokens | 131K tokens | ✅ |
-| `subq-savant-1.4-free` | SubQ Savant 1.4 Free | ✅ | chat | 4M tokens | 4M tokens | ✅ |
 
 **Hardening 2026-11-18 (0.9.0)**: added bypasses for all 5 hidden OpenCode free-tier fingerprint gates (`terminal`, Claude Code `ReportFindings` pair, Codex `exec_command` pair, `Edit`/`Read` schema gates, and per-client `x-opencode-session` isolation), fixed full wire-alias restoration (`*_pi`, `run_command*`, `file_edit`, `file_read`) across SSE chunks and multi-turn `tool_calls` history, added automatic 8-attempt retries on transient `429 "overloaded"` bursts, and shipped the optional userspace **WARP `/64` hop engine** (`/bansos warp on`) — live-verified turning a `429 FreeUsageLimitError` on a spent `/64` into an immediate `200 OK` after rotating to a fresh IPv6 `/64`.
 
@@ -63,18 +63,19 @@ Free model provider for **[pi](https://pi.dev)** ([browse packages](https://pi.d
 
 **Sweep 2026-11-30 (0.9.4)**: added `seaglass-alpha-free` (1M/131K, reasoning); dropped `longcat-2.5-free` and `tidepool-alpha-free` (gone from the live catalog). `jev-1.13-free` stays out: decision-type output with no tool support.
 
-**Sweep 2026-12-10 (0.9.5)**: added `flint-v1.1-free` (262K/262K), `muse-ember-1.1-free` (1M/270K, vision), and `subq-savant-1.4-free` (4M/4M, vision) — all zero-cost in the live zen catalog; dropped `beam-free` and `flint-40b-free` (gone from the catalog); synced `deepseek-v4.1-flash-free` to the upstream-advertised 200K/32K.
+**Sweep 2026-12-10 (0.9.5)**: added `flint-v1.1-free` (262K/262K) and `muse-ember-1.1-free` (1M/270K, vision) — zero-cost in the live zen catalog; dropped `beam-free` and `flint-40b-free` (gone from the catalog); synced `deepseek-v4.1-flash-free` to the upstream-advertised 200K/32K.
 
-**Muse note:** `muse-ember-1.1` is now free on both lanes (`muse-ember-1.1-free` on OpenCode, `meta/muse-ember-1.1:free` on KiloCode) and runs on the chat path. The Responses-API routing (`/v1/responses`) stays in place for muse-spark-class ids, which remain 410-deprecated.
+**Sweep 2026-12-28 (0.9.6)**: dropped `seaglass-alpha-free` and `subq-savant-1.4-free` — chat time answers `410 ModelDeprecated` and both are gone from the live zen catalog. No new zero-cost zen entry exists today, so nothing replaces them; future arrivals register themselves via auto-discovery.
 
-### KiloCode Gateway (11 models)
+**Muse note:** the OpenCode lane keeps `muse-ember-1.1-free` (1M/270K, vision, chat path); the Kilo lane's `meta/muse-ember-1.1:free` was dropped on 2026-12-28 (gateway `404`, model unknown). The Responses-API routing (`/v1/responses`) stays in place for muse-spark-class ids, which remain 410-deprecated.
+
+### KiloCode Gateway (10 models)
 
 Keyless — 200 requests/hour per IP. No `Authorization` header is sent; the free gateway rejects placeholder tokens.
 
 | Model ID | Name | Vision | Context | Max Output | Reasoning |
 | --- | --- | --- | --- | --- | --- |
 | `kilo-auto/free` | Kilo Auto Free | ❌ | 256K tokens | 32K tokens | ❌ |
-| `meta/muse-ember-1.1:free` | Muse Ember 1.1 Free | ✅ | 1M tokens | 524K tokens | ✅ |
 | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | Nemotron 3 Nano Omni Free | ✅ | 256K tokens | 65K tokens | ✅ |
 | `nvidia/nemotron-3-ultra-550b-a55b:free` | Nemotron 3 Ultra Free | ❌ | 1M tokens | 65K tokens | ✅ |
 | `nvidia/nemotron-3.5-lightning:free` | Nemotron 3.5 Lightning Free | ❌ | 1M tokens | 65K tokens | ✅ |
@@ -89,7 +90,9 @@ Keyless — 200 requests/hour per IP. No `Authorization` header is sent; the fre
 
 **Sweep 2026-11-21 (0.9.2)**: added six keyless chat-verified-200 entries. The other `kilo-auto/*` routers (`balanced`, `efficient`, `frontier`, `small`) are NOT free (dynamic or metered pricing) and stay unregistered. `openrouter/free` stays pinned so a catalog hiccup cannot drop it.
 
-**Sweep 2026-12-10 (0.9.5)**: added `reflection/beam-contributor` (1M/131K), `recursive/flint-v1.1:free` (262K/235K, replaces `flint-v1.0:free`), and `meta/muse-ember-1.1:free` (1M/524K, vision) — keyless chat-verified `200`; dropped `reflection/beam-free`, `baidu/ernie-5.5-flash-preview:free`, and `recursive/flint-v1.0:free` (gone from the gateway). Synced limits: `stealth/glyph-cluster` 256K output, `kilo-auto/free` 32K.
+**Sweep 2026-12-10 (0.9.5)**: added `reflection/beam-contributor` (1M/131K) and `recursive/flint-v1.1:free` (262K/235K, replaces `flint-v1.0:free`) — keyless chat-verified `200`; dropped `reflection/beam-free`, `baidu/ernie-5.5-flash-preview:free`, and `recursive/flint-v1.0:free` (gone from the gateway). Synced limits: `stealth/glyph-cluster` 256K output, `kilo-auto/free` 32K.
+
+**Sweep 2026-12-28 (0.9.6)**: dropped `meta/muse-ember-1.1:free` (gateway `404`, model unknown). The catalog still lists `particle-ai/particle-1:free` and `scaledown/toolcall` variants, but both stay excluded (particle `404`s keyless since 0.9.5; toolcall rejects plain chat); `recursive/flint-v1.1` without the `:free` suffix is the same model as the curated `:free` id and is de-duplicated. First auto-discovered entries (all keyless chat-verified `200` on 2026-12-28): `upstage/solar-mini-4-5-free` (512K/128K, reasoning), `prime-intellect/intellect-4:free` (1M/128K, reasoning), and `~recursive/flint-latest:free` (262K/236K, reasoning).
 
 **Release check 2026-12-10**: dropped `particle-ai/particle-1:free` — it answered `404` keyless and is gone from the gateway catalog (the probe-burst 429 in the 2026-11-30 check was the model dying, not a transient limit). Skipped `google/gemma-4-31b-it:free` (cataloged free, but its provider answered 429 on every probe) and `scaledown/toolcall:free` (tool-call-only: rejects requests without tools).
 

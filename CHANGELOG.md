@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.6] - 2026-12-28
+
+### Added
+- **Auto-discover models** ([#19](https://github.com/mannnrachman/pi-bansos/issues/19), reported by @bramikoko) — new zero-cost catalog entries register themselves on every catalog refresh. OpenCode: live-zen free entries with tool support (Responses-routed and tool-less candidates stay out). KiloCode: `:free`-suffixed or `$0`-priced entries with tool support; the dynamic `kilo-auto/*` routers (`-1` pricing) stay out on their own, and a `$0` listing next to a curated `:free` id is de-duplicated (same model twice). Discovered models are named `<Model> (auto)`, take limits/vision/reasoning from the live catalog, are persisted with the catalog cache, and are re-derived on every refresh — a model that vanishes or turns paid drops the same way it arrived. Known-unusable ids sit on a permanent skip list (`jev-1.13-free`, `scaledown/toolcall*`, probe-dead `particle-ai/particle-1:free` and `google/gemma-4-31b-it:free`). New arrivals are logged, and `/bansos refresh-models` shows them immediately.
+- **Relay/catalog hardening phases 1–4** (@artefvck, [#18](https://github.com/mannnrachman/pi-bansos/pull/18)) — 60 s header deadline disarmed at headers (long generations no longer die mid-stream to a total request bound), 120 s byte-silence stall watchdog for wedged upstream legs (`BANSOS_STALL_CUT_MS`), serialized catalog refresh with per-source timestamps (failed source keeps its last-known list), and request-id (`x-request-id`) correlation across the whole failover sequence. Plus follow-up warp fixes from the same branch: start-epoch holes closed before first spawn and inside hop, adopted-tunnel revalidation, respawn once on slow cold starts, and canceled discarded response bodies on the failover path.
+
+### Fixed
+- **Uncaught-exception crash under Bun/omp** ([#21](https://github.com/mannnrachman/pi-bansos/issues/21), reported by @honglac3579) — `tlsCustomFetch` destroyed the request for an already-aborted signal *before* attaching its `error` listener, so the destroyed request's error had no listener and Bun turned it into a process-level uncaughtException, killing the whole omp host (observed 20× across 6 sessions). The listener is now attached before any `req.destroy()`, turning the abort into a rejection of the pending promise. Regression test: a pre-aborted `tlsCustomFetch` rejects and no uncaught exception fires.
+- **Model sweep 2026-12-28** — dropped `seaglass-alpha-free` and `subq-savant-1.4-free` (zen chat answers `410 ModelDeprecated`; both gone from the live catalog) and `meta/muse-ember-1.1:free` (gateway `404`, model unknown; the OpenCode lane keeps `muse-ember-1.1-free`). First auto-discovered entries (keyless chat-verified `200`): `upstage/solar-mini-4-5-free`, `prime-intellect/intellect-4:free`, `~recursive/flint-latest:free`. Curated total is now **19 models: 9 OpenCode + 10 KiloCode**; zero-cost arrivals no longer need a hand-curated release.
+
 ## [0.9.5] - 2026-12-10
 
 ### Added

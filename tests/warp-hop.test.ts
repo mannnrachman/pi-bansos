@@ -12,6 +12,7 @@ import {
 	expandIPv6,
 	normalizeWireguardProfile,
 	sameBlock,
+	tlsCustomFetch,
 	WarpHopEngine,
 } from "../extensions/warp-hop.ts";
 
@@ -895,4 +896,27 @@ test("WarpHopEngine: a hop waits for an in-flight start before replacing the acc
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
+});
+test("issue #21: pre-aborted tlsCustomFetch rejects instead of uncaught-crashing the host", async () => {
+	const ac = new AbortController();
+	ac.abort(new Error("client disconnected"));
+	let uncaught: Error | null = null;
+	const onUncaught = (e: Error) => {
+		uncaught = e;
+	};
+	process.on("uncaughtException", onUncaught);
+	try {
+		await assert.rejects(
+			tlsCustomFetch("https://opencode.ai/zen/v1/models", { signal: ac.signal }),
+			/client disconnected|Aborted/,
+		);
+		// Give the destroyed request a couple of ticks to emit its error: with
+		// the listener attached this rejects our promise; without it Bun turns
+		// it into an uncaughtException that kills the whole omp host.
+		await new Promise((r) => setImmediate(r));
+		await new Promise((r) => setImmediate(r));
+	} finally {
+		process.off("uncaughtException", onUncaught);
+	}
+	assert.equal(uncaught, null);
 });
